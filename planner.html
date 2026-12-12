@@ -928,10 +928,7 @@
                             <label for="bike-weight">Bike (lbs)</label>
                             <input type="number" id="bike-weight" value="70" min="20" max="200" step="5">
                         </div>
-                        <div class="battery-input-group full-width">
-                            <label for="motor-wattage">Motor Wattage (W)</label>
-                            <input type="number" id="motor-wattage" value="1500" min="250" max="10000" step="100">
-                        </div>
+                        <small style="grid-column:1/-1">Flat-ground estimate with a full battery. Hills, wind and drawing segments are excluded.</small>
                     </div>
                     <button class="action-btn action-btn-secondary" id="btn-calculate-range" style="width:100%;">
                         🔋 Calculate Range
@@ -972,7 +969,11 @@
                 
                 <!-- Actions Section -->
                 <div class="sidebar-section">
-                    <h3>Actions</h3>
+                    <h3>Export ride</h3>
+                    <div class="battery-input-group" style="margin-bottom:.6rem">
+                        <label for="ride-name">Ride name (optional)</label>
+                        <input type="text" id="ride-name" maxlength="80" placeholder="Use start and finish">
+                    </div>
                     <div class="action-buttons">
                         <button class="action-btn action-btn-primary" id="btn-export" disabled>
                             📥 Export GPX
@@ -989,10 +990,10 @@
                     <h3>How to Use</h3>
                     <div class="help-panel">
                         <strong>Click the map</strong> to add waypoints.<br>
-                        Routes use <strong>bike-friendly</strong> paths (no highways).<br>
-                        Toggle <strong>Rail Trails</strong> to see trails you can include.<br>
+                        Drag pins to adjust the route. Check the line before exporting.<br>
+                        A trail pin adds a stop, not the full trail.<br>
                         Add <strong>Charging Stations</strong> to your route.<br>
-                        <strong>Export GPX</strong> when you're done!
+                        <strong>Export GPX</strong> saves a track with named stops. Import it as a track or course in your GPS app. Drawings are separate segments and excluded from route statistics.
                     </div>
                 </div>
             </div>
@@ -1133,7 +1134,7 @@
                         ${ratingStars ? `<p style="margin:0.25rem 0;">${ratingStars} (${trail.rating})</p>` : ''}
                         ${trail.description ? `<p style="margin:0.5rem 0;font-size:0.85rem;color:rgba(255,255,255,0.9);">${trail.description.substring(0, 150)}${trail.description.length > 150 ? '...' : ''}</p>` : ''}
                         <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                            <button class="popup-btn popup-btn-add" onclick="addTrailToRoute(${trail.startLat || trail.lat}, ${trail.startLng || trail.lng}, ${trail.endLat || trail.lat}, ${trail.endLng || trail.lng}, '${trail.name.replace(/'/g, "\\'")}')">➕ Add to Route</button>
+                            <button class="popup-btn popup-btn-add" onclick="addTrailToRoute(${trail.startLat || trail.lat}, ${trail.startLng || trail.lng}, ${trail.endLat || trail.lat}, ${trail.endLng || trail.lng}, '${trail.name.replace(/'/g, "\\'")}')">Add trail pin as stop</button>
                             ${trail.url ? `<a href="${trail.url}" target="_blank" class="popup-btn popup-btn-nav" style="text-decoration:none;">ℹ️ Trail Info</a>` : ''}
                             <a href="https://www.google.com/maps/dir/?api=1&destination=${trail.lat},${trail.lng}" target="_blank" class="popup-btn popup-btn-nav" style="text-decoration:none;">🧭 Navigate</a>
                         </div>
@@ -1288,39 +1289,35 @@
                     
                     const route = result.routes[0];
                     
-                    // Decode the overview polyline
-                    const path = route.overview_path || google.maps.geometry.encoding.decodePath(route.overview_polyline);
-                    const coordinates = path.map(p => L.latLng(p.lat(), p.lng()));
-                    
-                    // Sum up distance and duration across all legs
-                    let totalDistance = 0;
-                    let totalTime = 0;
-                    route.legs.forEach(leg => {
-                        totalDistance += leg.distance.value; // meters
-                        totalTime += leg.duration.value; // seconds
-                    });
-                    
-                    // Build instructions array from steps (Leaflet Routing Machine requires this)
+                    // Use the same detailed geometry for the map and GPX.
+                    const coordinates = [];
                     const instructions = [];
-                    let coordIndex = 0;
-                    route.legs.forEach(leg => {
-                        leg.steps.forEach(step => {
-                            instructions.push({
-                                type: step.maneuver || 'Straight',
-                                text: step.instructions || '',
-                                distance: step.distance.value,
-                                time: step.duration.value,
-                                index: coordIndex
-                            });
-                            // Approximate coord index from step path length
-                            if (step.path) {
-                                coordIndex += google.maps.geometry.encoding.decodePath(step.polyline.points).length;
-                            } else {
-                                coordIndex += 1;
+                    let totalDistance = 0, totalTime = 0;
+                    for (const leg of route.legs) {
+                        totalDistance += leg.distance.value;
+                        totalTime += leg.duration.value;
+                        for (const step of leg.steps) {
+                            const path = step.path?.length ? step.path :
+                                (step.polyline?.points && google.maps.geometry?.encoding?.decodePath(step.polyline.points));
+                            if (!path?.length) {
+                                callback.call(context, {status:-1, message:'Missing step geometry'});
+                                return;
                             }
-                        });
-                    });
-                    
+                            instructions.push({
+                                type: step.maneuver || 'Straight', text: step.instructions || '',
+                                distance: step.distance.value, time: step.duration.value,
+                                index: Math.max(0, coordinates.length - 1)
+                            });
+                            for (const p of path) {
+                                const point = L.latLng(p.lat(), p.lng());
+                                if (!coordinates.at(-1)?.equals(point)) coordinates.push(point);
+                            }
+                        }
+                    }
+                    if (coordinates.length < 2 || totalDistance <= 0) {
+                        callback.call(context, {status:-1, message:'No rideable path'});
+                        return;
+                    }
                     callback.call(context, null, [{
                         name: 'Bike Route',
                         coordinates: coordinates,
@@ -1376,6 +1373,7 @@
                 routingControl.on('routesfound', function(e) {
                     if (routingControl !== activeControl) return;
                     currentRoute = e.routes[0];
+                    map.fitBounds(L.latLngBounds(currentRoute.coordinates), {padding:[36,36], maxZoom:17});
                     updateRouteInfo();
                     showLoading(false);
                     
@@ -1428,12 +1426,12 @@
                     elevationDiv.style.display = 'none';
                 }
                 
-                exportBtn.disabled = false;
+                exportBtn.disabled = !exportReady();
             } else {
                 document.getElementById('route-distance').textContent = '0';
                 document.getElementById('route-time').textContent = '0';
                 elevationDiv.style.display = 'none';
-                exportBtn.disabled = freehandLayer.getLayers().length === 0;
+                exportBtn.disabled = !exportReady();
             }
             
             // Update waypoints list
@@ -1470,12 +1468,18 @@
                 return;
             }
             
+            const invalid = rangeFields.find(field => !field.validity.valid);
+            if (invalid) {
+                document.getElementById('range-results').style.display = 'none';
+                invalid.reportValidity();
+                return;
+            }
             // Get inputs
             const voltage = parseFloat(document.getElementById('battery-voltage').value) || 52;
             const ah = parseFloat(document.getElementById('battery-ah').value) || 20;
             const riderWeight = parseFloat(document.getElementById('rider-weight').value) || 180;
             const bikeWeight = parseFloat(document.getElementById('bike-weight').value) || 70;
-            const motorWattage = parseFloat(document.getElementById('motor-wattage').value) || 1500;
+
             
             // Battery capacity in Wh
             const batteryWh = voltage * ah;
@@ -1512,7 +1516,7 @@
                 // Energy to climb = mass * g * height * efficiency factor
                 // About 1 Wh per meter of climb per 10kg at ~25% motor efficiency for climbing
                 const climbWhPerMeter = totalWeightKg * 9.81 / (0.25 * 3600); // ~0.011 Wh/m/kg
-                const climbEnergy = elevationGainMeters * climbWhPerMeter * totalWeightKg;
+                const climbEnergy = elevationGainMeters * climbWhPerMeter;
                 
                 // Total energy for this route at this speed
                 const routeEnergy = (adjustedWhPerMile * distanceMiles) + climbEnergy;
@@ -1614,27 +1618,32 @@
             const routeCoords = currentRoute.coordinates;
             const nearbyChargers = [];
             
-            chargingData.forEach(station => {
-                if (!station.lat || !station.lng) return;
-                
-                // Check if station is near any point on the route
-                for (let i = 0; i < routeCoords.length; i += 10) { // Sample every 10th point for speed
-                    const coord = routeCoords[i];
-                    const distance = getDistanceMeters(coord.lat, coord.lng, station.lat, station.lng);
-                    
-                    if (distance < searchRadiusMeters) {
-                        // Calculate how far along the route this is
-                        const progressPercent = Math.round((i / routeCoords.length) * 100);
-                        nearbyChargers.push({
-                            ...station,
-                            distanceFromRoute: distance,
-                            routeProgress: progressPercent
-                        });
-                        break;
+            // Project onto each segment and measure distance along the track.
+            const xy = routeCoords.map(p => L.Projection.SphericalMercator.project(p));
+            const bounds = L.latLngBounds(routeCoords);
+            const lengths = [0];
+            for (let i = 1; i < xy.length; i++)
+                lengths.push(lengths.at(-1) + routeCoords[i-1].distanceTo(routeCoords[i]));
+            for (const station of chargingData) {
+                if (!station.lat || !station.lng) continue;
+                const location = L.latLng(station.lat, station.lng);
+                if (location.lat < bounds.getSouth() - .04 || location.lat > bounds.getNorth() + .04 ||
+                    location.lng < bounds.getWest() - .06 || location.lng > bounds.getEast() + .06) continue;
+                const p = L.Projection.SphericalMercator.project(location);
+                let nearest = searchRadiusMeters, along = 0;
+                for (let i = 1; i < xy.length; i++) {
+                    const a = xy[i-1], b = xy[i], dx = b.x-a.x, dy = b.y-a.y;
+                    const t = Math.max(0, Math.min(1, ((p.x-a.x)*dx + (p.y-a.y)*dy)/(dx*dx+dy*dy || 1)));
+                    const meters = Math.hypot(p.x-a.x-t*dx, p.y-a.y-t*dy) * Math.cos(location.lat*Math.PI/180);
+                    if (meters < nearest) {
+                        nearest = meters;
+                        along = lengths[i-1] + t*(lengths[i]-lengths[i-1]);
                     }
                 }
-            });
-            
+                if (nearest < searchRadiusMeters) nearbyChargers.push({...station,
+                    distanceFromRoute: nearest, routeProgress: Math.round(100 * along / lengths.at(-1))});
+            }
+
             // Sort by route progress
             nearbyChargers.sort((a, b) => a.routeProgress - b.routeProgress);
             
@@ -1646,13 +1655,13 @@
             
             // Create popup with nearby chargers
             const recDetail = document.getElementById('charging-rec-detail');
-            let html = `<strong>Found ${nearbyChargers.length} charger${nearbyChargers.length > 1 ? 's' : ''} along route:</strong><br>`;
+            let html = `<strong>Found ${nearbyChargers.length} charger${nearbyChargers.length > 1 ? 's' : ''} near route</strong><br>Check access and connector compatibility. Distances are straight-line offsets.<br>`;
             
             nearbyChargers.slice(0, 5).forEach((charger, i) => {
                 html += `
                     <div class="charger-along-route">
                         <span class="charger-name">${i + 1}. ${charger.name}</span><br>
-                        <span class="charger-distance">📍 ${charger.city} • ${charger.routeProgress}% along route</span>
+                        <span class="charger-distance">📍 ${charger.city} • ${charger.routeProgress}% along route · ${(charger.distanceFromRoute / 1609.34).toFixed(1)} mi away</span>
                     </div>
                 `;
             });
@@ -1839,6 +1848,8 @@
                     const pos = e.target.getLatLng();
                     waypoints[index].lat = pos.lat;
                     waypoints[index].lng = pos.lng;
+                    waypoints[index].name = 'Moved stop ' + (index + 1);
+                    updateWaypointMarkers();
                     updateRoute();
                 });
                 
@@ -1895,6 +1906,7 @@
         
         function toggleFreehandMode() {
             freehandMode = !freehandMode;
+            document.getElementById('btn-export').disabled = !exportReady();
             const btn = document.getElementById('btn-draw-mode');
             const indicator = document.getElementById('mode-indicator');
             
@@ -1920,7 +1932,7 @@
         });
         map.on(L.Draw.Event.CREATED, function(e) {
             freehandLayer.addLayer(e.layer);
-            document.getElementById('btn-export').disabled = false;
+            document.getElementById('btn-export').disabled = !exportReady();
             
         });
         
@@ -1937,81 +1949,62 @@
             return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
         }
 
+        function exportReady() {
+            return !freehandMode && (waypoints.length >= 2 ? !!currentRoute :
+                waypoints.length === 0 && freehandLayer.getLayers().length > 0);
+        }
+
+        function buildGPX(name, stops, segments) {
+            const pos = p => {
+                if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng) || Math.abs(p.lat) > 90)
+                    throw new Error('Invalid coordinates');
+                const lon = ((p.lng + 180) % 360 + 360) % 360 - 180;
+                return 'lat="' + p.lat.toFixed(7) + '" lon="' + lon.toFixed(7) + '"';
+            };
+            const tag = text => '<name>' + xmlText(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '') + '</name>';
+            const out = ['<?xml version="1.0" encoding="UTF-8"?>',
+                '<gpx version="1.1" creator="New England E-Bike Route Planner" xmlns="http://www.topografix.com/GPX/1/1">',
+                '<metadata>' + tag(name) + '<time>' + new Date().toISOString() + '</time></metadata>'];
+            for (const stop of stops) out.push('<wpt ' + pos(stop) + '>' + tag(stop.name) + '</wpt>');
+            out.push('<trk>' + tag(name));
+            for (const points of segments) {
+                if (points.length < 2) throw new Error('Incomplete path');
+                out.push('<trkseg>');
+                for (const p of points) out.push('<trkpt ' + pos(p) + '/>');
+                out.push('</trkseg>');
+            }
+            out.push('</trk>', '</gpx>');
+            return out.join('\n');
+        }
+
         function exportGPX() {
-            if (!currentRoute && freehandLayer.getLayers().length === 0) {
-                alert('Wait for a valid route or draw a path first.');
+            if (!exportReady()) return;
+            const parts = freehandLayer.getLayers().map(layer => layer.getLatLngs());
+            if (currentRoute) parts.unshift(currentRoute.coordinates);
+            const name = document.getElementById('ride-name').value.trim() ||
+                (waypoints.length ? waypoints[0].name + ' to ' + waypoints.at(-1).name : 'E-Bike Ride');
+            let gpx;
+            try {
+                gpx = buildGPX(name, waypoints, parts);
+            } catch {
+                alert('Could not export a complete track. Check your stops and drawn paths.');
                 return;
             }
-            
-            let gpx = `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="New England E-Bike Route Planner" xmlns="http://www.topografix.com/GPX/1/1">
-  <metadata>
-    <name>E-Bike Route</name>
-    <time>${new Date().toISOString()}</time>
-  </metadata>
-`;
-            
-            // Add waypoints
-            waypoints.forEach((wp, index) => {
-                gpx += `  <wpt lat="${wp.lat}" lon="${wp.lng}">
-    <name>${xmlText(wp.name)}</name>
-  </wpt>
-`;
-            });
-            
-            // Add route from Google if available
-            if (currentRoute && currentRoute.coordinates) {
-                gpx += `  <trk>
-    <name>Bike Route</name>
-    <trkseg>
-`;
-                currentRoute.coordinates.forEach(coord => {
-                    gpx += `      <trkpt lat="${coord.lat}" lon="${coord.lng}"></trkpt>
-`;
-                });
-                gpx += `    </trkseg>
-  </trk>
-`;
-            }
-            
-            // Add freehand drawings
-            freehandLayer.eachLayer(layer => {
-                if (layer.getLatLngs) {
-                    gpx += `  <trk>
-    <name>Freehand Path</name>
-    <trkseg>
-`;
-                    layer.getLatLngs().forEach(coord => {
-                        gpx += `      <trkpt lat="${coord.lat}" lon="${coord.lng}"></trkpt>
-`;
-                    });
-                    gpx += `    </trkseg>
-  </trk>
-`;
-                }
-            });
-            
-            gpx += `</gpx>`;
-            
-            // Download
-            const blob = new Blob([gpx], { type: 'application/gpx+xml' });
-            const url = URL.createObjectURL(blob);
+            const url = URL.createObjectURL(new Blob([gpx], {type:'application/gpx+xml;charset=utf-8'}));
             const a = document.createElement('a');
             a.href = url;
-            a.download = 'ne-ebike-route.gpx';
+            a.download = (name.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 90).replace(/^-+|-+$/g,'') || 'ne-ebike-route') + '.gpx';
             document.body.appendChild(a);
             a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
         }
-        
-        // ============================================
-        // CLEAR ROUTE
-        // ============================================
+
         function clearRoute() {
             if (!confirm('Clear all waypoints and drawings?')) return;
             
             waypoints = [];
+            document.getElementById('ride-name').value = '';
             if (freehandMode) toggleFreehandMode();
             showLoading(false);
             document.getElementById('trail-suggestion')?.remove();
@@ -2287,8 +2280,8 @@
         }
         
         function makeRoundTrip() {
-            if (waypoints.length < 1) {
-                alert('Add at least one waypoint first!');
+            if (waypoints.length < 2) {
+                alert('Add two different stops before making a round trip.');
                 return;
             }
             
@@ -2315,6 +2308,17 @@
         const drawModeBtn = document.getElementById('btn-draw-mode');
         if (drawModeBtn) drawModeBtn.addEventListener('click', toggleFreehandMode);
         document.getElementById('btn-clear').addEventListener('click', clearRoute);
+        const rangeFields = Array.from(document.querySelectorAll('#battery-section input[type="number"]'));
+        rangeFields.forEach(field => {
+            field.required = true;
+            field.step = 'any';
+            field.addEventListener('input', () => {
+                const panel = document.getElementById('range-results');
+                if (panel.style.display !== 'block') return;
+                if (rangeFields.every(input => input.validity.valid)) calculateRange();
+                else panel.style.display = 'none';
+            });
+        });
         document.getElementById('btn-calculate-range').addEventListener('click', calculateRange);
         document.getElementById('btn-find-chargers').addEventListener('click', findChargersAlongRoute);
         
