@@ -2604,7 +2604,7 @@
             }
             return false;
         }
-        async function cyclePath(start,end,via,through=false){
+        async function cyclePath(start,end,via,through=false,auto=false){
             if(!window.google?.maps?.DirectionsService)throw Error('Cycling directions unavailable');
             directions ||= new google.maps.DirectionsService();
             const pos=p=>({lat:p.lat,lng:p.lng});
@@ -2621,8 +2621,8 @@
                     const pt={lat:p.lat(),lng:p.lng(),ele:null};
                     if(!path.length||gap(path.at(-1),pt)>.25)path.push(pt);
                 }
-                if(path.length<2||gap(path[0],start)>(through?20:60)||gap(path.at(-1),end)>(through?20:60)||
-                    (via&&!(through?nearPath(path,via):path.some(p=>gap(p,via)<75))))throw Error('No close bike route');
+                if(path.length<2||gap(path[0],start)>(auto?20:60)||gap(path.at(-1),end)>(auto?20:60)||
+                    (via&&!(auto?nearPath(path,via):path.some(p=>gap(p,via)<75))))throw Error('No close bike route');
                 if(gap(path[0],start)<1)path.shift();
                 if(path.length&&gap(path.at(-1),end)<1)path.pop();
                 return [start,...path,end];
@@ -2636,7 +2636,7 @@
             let left=gap(center,s[a]),right=gap(center,s[b]);
             while(a>0&&left<span){left+=gap(s[a],s[a-1]);a--}
             while(b<s.length-1&&right<span){right+=gap(s[b],s[b+1]);b++}
-            const pending=cyclePath(s[a],s[b],q,true).then(path=>{
+            const candidate=through=>cyclePath(s[a],s[b],q,through,true).then(path=>{
                 const next=[...s.slice(0,a),...path,...s.slice(b+1)];
                 if(!valid(next))return null;
                 const delta=metersOf(path)-metersOf(s.slice(a,b+1));
@@ -2644,7 +2644,8 @@
                     Math.abs(delta)>804.672?'Large distance change':'';
                 return {next,delta,warning,k:d.k,a,b,path};
             }).catch(()=>null);
-            d.job={q,pending};
+            const pending=candidate(true);
+            d.job={q,pending,alternate:()=>candidate(false)};
             return pending;
         }
         function previewDrag(d){
@@ -2670,7 +2671,17 @@
             const token=++serial;
             preview={automatic:true};message='';refreshTools();
             edTip.textContent='Updating bike route…';
-            const result=await (d.job&&gap(d.job.q,q)<2?d.job.pending:routedDrag(d,q));
+            let result=await (d.job&&gap(d.job.q,q)<2?d.job.pending:routedDrag(d,q));
+            if(token!==serial)return;
+            // Only compare on release. Do not double requests during pointer movement.
+            if(result?.warning){
+                edTip.textContent='Checking another bike route…';
+                const other=await d.job.alternate();
+                if(other&&other.delta<result.delta&&
+                    (other.warning!=='Possible U-turn'||result.warning==='Possible U-turn')){
+                    result=other;
+                }
+            }
             if(token!==serial)return;
             preview=null;
             if(!result){
