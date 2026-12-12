@@ -1413,6 +1413,7 @@
         
         function updateRoute() {
             currentRoute = null;
+            refreshDirections();
             document.getElementById('trail-suggestion')?.remove();
             if (routingControl) {
                 map.removeControl(routingControl);
@@ -1451,6 +1452,7 @@
                 routingControl.on('routesfound', function(e) {
                     if (routingControl !== activeControl) return;
                     currentRoute = e.routes[0];
+                    refreshDirections();
                     map.fitBounds(L.latLngBounds(currentRoute.coordinates), {padding:[36,36], maxZoom:17});
                     updateRouteInfo();
                     showLoading(false);
@@ -1462,6 +1464,7 @@
                 routingControl.on('routingerror', function(e) {
                     if (routingControl !== activeControl) return;
                     currentRoute = null;
+                    refreshDirections();
                     updateRouteInfo();
                     console.error('Routing error:', e);
                     showLoading(false);
@@ -2112,6 +2115,7 @@
             showLoading(false);
             document.getElementById('trail-suggestion')?.remove();
             currentRoute = null;
+            refreshDirections();
             
             if (routingControl) {
                 map.removeControl(routingControl);
@@ -2630,7 +2634,7 @@
                 if(drag!==d)return;
                 d.busy=false;
                 if(result){
-                    lines[d.k].setLatLngs(result.next);
+                    lines[d.k].setLatLngs(result.next);refreshDirections();
                     uiGPX('ed-distance').textContent=((currentRoute.summary.totalDistance+result.delta)/1609.344).toFixed(2)+' mi';
                     edTip.textContent='Live bike route · Release to apply. Esc cancels.';
                 }else edTip.textContent='No bike route here. Try a nearby street or path.';
@@ -2688,7 +2692,58 @@
             }else{deselect();picked={k,i}}
             renderGPX(false);
         }
+        // Measure in screen pixels so arrows stay legible at every zoom.
+        const directionLayer=L.layerGroup().addTo(map);
+        map.createPane('rideDirections');
+        Object.assign(map.getPane('rideDirections').style,{zIndex:450,pointerEvents:'none'});
+        let directionFrame;
+        function refreshDirections(){
+            if(directionFrame)return;
+            directionFrame=requestAnimationFrame(()=>{
+                directionFrame=null;
+                directionLayer.clearLayers();
+                const paths=freehandLayer.getLayers().map(layer=>layer.getLatLngs());
+                if(imported) paths.push(...lines.map(line=>line.getLatLngs()));
+                else if(currentRoute) paths.push(currentRoute.coordinates);
+                const size=map.getSize(), occupied=[];
+                const screen=p=>map.latLngToContainerPoint(p);
+                const knobs=handles.getLayers().map(m=>screen(m.getLatLng()));
+                for(const path of paths){
+                    if(path.length<2)continue;
+                    let a=screen(path[0]), run=0;
+                    for(let i=1;i<path.length;i++){
+                        const b=screen(path[i]), length=a.distanceTo(b);
+                        if(length && Math.max(a.x,b.x)>10 && Math.min(a.x,b.x)<size.x-10 &&
+                           Math.max(a.y,b.y)>10 && Math.min(a.y,b.y)<size.y-10){
+                            const dx=(b.x-a.x)/length, dy=(b.y-a.y)/length;
+                            // Clip long edges before sampling, even at street zoom.
+                            let lo=Math.max(0,30-run), hi=length;
+                            for(const [v,d,max] of [[a.x,dx,size.x],[a.y,dy,size.y]]){
+                                if(!d)continue;
+                                const t=(10-v)/d,u=(max-10-v)/d;
+                                lo=Math.max(lo,Math.min(t,u));
+                                hi=Math.min(hi,Math.max(t,u));
+                            }
+                            for(let t=lo;t<=hi;t+=5){
+                                const p=L.point(a.x+dx*t,a.y+dy*t);
+                                if(occupied.some(q=>p.distanceTo(q)<88)||knobs.some(q=>p.distanceTo(q)<18))continue;
+                                const angle=Math.atan2(dy,dx)*180/Math.PI;
+                                const icon=L.divIcon({className:'ride-direction',iconSize:[24,24],
+                                    html:'<svg aria-hidden="true" width="24" height="24" style="pointer-events:none;transform:rotate('+angle+'deg)"><path d="M5 4 L21 12 L5 20 L9 12 Z" fill="white" stroke="#083879" stroke-width="2.2" stroke-linejoin="round"/></svg>'});
+                                L.marker(map.containerPointToLatLng(p),{pane:'rideDirections',icon,interactive:false,keyboard:false}).addTo(directionLayer);
+                                occupied.push(p);
+                                t+=84;
+                            }
+                        }
+                        run+=length;
+                        a=b;
+                    }
+                }
+            });
+        }
+        freehandLayer.on('layeradd layerremove',refreshDirections);
         function decorate(){
+            refreshDirections();
             handles.clearLayers();
             if(!editing()||preview||!['shape','section','bike'].includes(mode))return;
             const box=map.getBounds().pad(.03), taken=new Set();
@@ -2767,7 +2822,7 @@
                 if(!drag.job)edTip.textContent='Finding a bike route…';
                 previewDrag(drag);return;
             }
-            drag.temp[i]=q;drag.pin.setLatLng(q);lines[k].setLatLngs(drag.temp);
+            drag.temp[i]=q;drag.pin.setLatLng(q);lines[k].setLatLngs(drag.temp);refreshDirections();
             const dist=(a,b)=>a&&b?L.latLng(a).distanceTo(b):0;
             const left=s[i-1], right=s[insert?i:i+1];
             const old=insert?dist(left,right):dist(left,s[i])+dist(s[i],right);
@@ -3025,3 +3080,4 @@
 <script src="analytics.js"></script>
 </body>
 </html>
+
