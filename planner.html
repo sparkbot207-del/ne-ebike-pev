@@ -2524,7 +2524,7 @@
             uiGPX('ed-distance').textContent=(currentRoute.summary.totalDistance/1609.344).toFixed(2)+' mi';
             let tip={
                 shape:'Drag the blue line or a white point. Click the line to insert a point. Click a point to delete or trim.',
-                bike:'Drag to reroute. Google receives nearby endpoints and drag positions for cycling directions. Release to apply.',
+                bike:'Drag to reroute. Google receives nearby endpoints and drag positions for cycling directions. Release to apply. Large changes and possible U-turns get a preview.',
                 section:'Choose two points on one segment. Then redraw between them, trim or split.',
                 extend:'Click the map to extend the selected end with straight segments.',
                 stop:'Click once to place a stop without changing the line. Drag a pin to move it or click it to rename or remove.'
@@ -2582,25 +2582,47 @@
         let directions;
         const gap=(p,q)=>L.latLng(p).distanceTo(q);
         const metersOf=pts=>pts.reduce((sum,p,i)=>i?sum+gap(pts[i-1],p):sum,0);
-        async function cyclePath(start,end,via){
+        // A through point can fall between two vertices of a long street.
+        function nearPath(path,q){
+            const p=map.project(q,18);
+            return path.some((v,i)=>i && gap(q,map.unproject(
+                L.LineUtil.closestPointOnSegment(p,map.project(path[i-1],18),map.project(v,18)),18))<35);
+        }
+        // Compare equal distances on both sides of a turn, including the joins.
+        function doublesBack(points,start,end){
+            function side(i,step){
+                let left=35;
+                for(let j=i+step;points[j];j+=step){
+                    const a=points[j-step],b=points[j],m=gap(a,b);
+                    if(m>=left)return {lat:a.lat+(b.lat-a.lat)*left/m,lng:a.lng+(b.lng-a.lng)*left/m};
+                    left-=m;
+                }
+            }
+            for(let i=start;i<=end;i++){
+                const a=side(i,-1),b=side(i,1);
+                if(a&&b&&gap(a,b)<14)return true;
+            }
+            return false;
+        }
+        async function cyclePath(start,end,via,through=false){
             if(!window.google?.maps?.DirectionsService)throw Error('Cycling directions unavailable');
             directions ||= new google.maps.DirectionsService();
             const pos=p=>({lat:p.lat,lng:p.lng});
             const req={origin:pos(start),destination:pos(end),travelMode:google.maps.TravelMode.BICYCLING};
-            if(via)req.waypoints=[{location:pos(via),stopover:true}];
+            if(via)req.waypoints=[{location:pos(via),stopover:!through}];
             let timer;
             try{
                 const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Directions timed out')),12000)});
                 const result=await Promise.race([directions.route(req),timeout]);
                 const legs=result.routes[0].legs;
-                if(!legs.length || (via&&legs.length!==2))throw Error('Incomplete route');
+                if(!legs.length || (via&&legs.length!==(through?1:2)))throw Error('Incomplete route');
                 const path=[];
                 for(const leg of legs)for(const step of leg.steps)for(const p of step.path){
                     const pt={lat:p.lat(),lng:p.lng(),ele:null};
                     if(!path.length||gap(path.at(-1),pt)>.25)path.push(pt);
                 }
-                if(path.length<2||gap(path[0],start)>60||gap(path.at(-1),end)>60||
-                    (via&&!path.some(p=>gap(p,via)<75)))throw Error('No close bike route');
+                if(path.length<2||gap(path[0],start)>(through?20:60)||gap(path.at(-1),end)>(through?20:60)||
+                    (via&&!(through?nearPath(path,via):path.some(p=>gap(p,via)<75))))throw Error('No close bike route');
                 if(gap(path[0],start)<1)path.shift();
                 if(path.length&&gap(path.at(-1),end)<1)path.pop();
                 return [start,...path,end];
@@ -2614,10 +2636,13 @@
             let left=gap(center,s[a]),right=gap(center,s[b]);
             while(a>0&&left<span){left+=gap(s[a],s[a-1]);a--}
             while(b<s.length-1&&right<span){right+=gap(s[b],s[b+1]);b++}
-            const pending=cyclePath(s[a],s[b],q).then(path=>{
+            const pending=cyclePath(s[a],s[b],q,true).then(path=>{
                 const next=[...s.slice(0,a),...path,...s.slice(b+1)];
                 if(!valid(next))return null;
-                return {next,delta:metersOf(path)-metersOf(s.slice(a,b+1))};
+                const delta=metersOf(path)-metersOf(s.slice(a,b+1));
+                const warning=doublesBack(next,a,a+path.length-1)?'Possible U-turn':
+                    Math.abs(delta)>804.672?'Large distance change':'';
+                return {next,delta,warning,k:d.k,a,b,path};
             }).catch(()=>null);
             d.job={q,pending};
             return pending;
@@ -2636,7 +2661,7 @@
                 if(result){
                     lines[d.k].setLatLngs(result.next);refreshDirections();
                     uiGPX('ed-distance').textContent=((currentRoute.summary.totalDistance+result.delta)/1609.344).toFixed(2)+' mi';
-                    edTip.textContent='Live bike route · Release to apply. Esc cancels.';
+                    edTip.textContent=result.warning?result.warning+' · Release to review. Esc cancels.':'Live bike route · Release to apply. Esc cancels.';
                 }else edTip.textContent='No bike route here. Try a nearby street or path.';
                 if(gap(q,d.target)>=5)previewDrag(d);
             });
@@ -2651,6 +2676,11 @@
             if(!result){
                 message='No nearby bike route found. Your ride is unchanged. Try a different street or use Manual.';
                 renderGPX(false);return;
+            }
+            if(result.warning){
+                preview=result;
+                renderGPX(false);
+                return;
             }
             change(d.k,result.next);
             edTip.textContent='Rerouted · '+(result.delta>=0?'+':'')+(result.delta/1609.344).toFixed(2)+' mi. Drag again or use Undo.';
@@ -2879,7 +2909,7 @@
                 L.polyline(preview.path,{renderer:gpsRenderer,color:'#ea580c',weight:6,interactive:false}).addTo(gpxDrawing);
                 const length=arr=>arr.reduce((m,p,i)=>i?m+L.latLng(p).distanceTo(arr[i-1]):m,0);
                 const delta=length(preview.path)-length(g.segments[preview.k].slice(preview.a,preview.b+1));
-                message='Orange detour · '+(delta>=0?'+':'')+(delta/1609.344).toFixed(2)+' mi. Apply to replace only this section.';
+                message=(preview.warning?preview.warning+' · ':'')+'Orange detour · '+(delta>=0?'+':'')+(delta/1609.344).toFixed(2)+' mi. Apply to replace only this section.';
             }
             decorate();refreshTools();
         }
@@ -3080,4 +3110,5 @@
 <script src="analytics.js"></script>
 </body>
 </html>
+
 
