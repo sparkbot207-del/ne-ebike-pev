@@ -813,7 +813,16 @@
                 flex: none;
             }
         }
-    </style>
+    #gpx-panel button {cursor:pointer}
+        #gpx-open {width:100%;border:1px dashed #58b9ed;color:#a8dcff;background:#16314a}
+        #gpx-panel {font-size:.84rem;line-height:1.45;overflow-wrap:anywhere}
+        #gpx-msg,#gpx-stats,#gpx-results {color:#c1d3e4;margin-top:.45rem}
+        #gpx-title {display:block;font-size:1rem;margin-top:.7rem}
+        .gpx-actions {display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:.7rem}
+        .gpx-actions button {border:1px solid #405e7a;border-radius:8px;background:#203650;color:white;padding:.65rem .1rem;font-weight:600}
+        .gpx-actions button:hover,#gpx-save {background:#135bb6}
+        .gpx-over .map-container {outline:4px dashed #38bdf8;outline-offset:-5px}
+        </style>
 </head>
 <body>
     <!-- Navigation -->
@@ -846,6 +855,21 @@
         <div class="planner-main">
             <!-- Sidebar -->
             <div class="planner-sidebar">
+                <section class="sidebar-section" id="gpx-panel">
+                    <input type="file" hidden id="gpx-file" accept=".gpx,application/gpx+xml,application/xml,text/xml">
+                    <button class="action-btn action-btn-secondary" id="gpx-open">Import GPX</button>
+                    <div id="gpx-msg" role="status">Choose a file or drop it on the map. Your file stays in this browser.</div>
+                    <div id="gpx-ride" hidden>
+                        <strong id="gpx-title"></strong>
+                        <div id="gpx-stats"></div>
+                        <div class="gpx-actions">
+                            <button id="gpx-edit">Edit copy</button><button id="gpx-reverse">Reverse ride</button>
+                            <button id="gpx-reset">View original</button><button id="gpx-source">Save original</button>
+                            <button id="gpx-chargers">Find chargers</button><button id="gpx-save">Export GPX</button>
+                        </div>
+                        <div id="gpx-results" aria-live="polite"></div>
+                    </div>
+                </section>
                 <!-- Location Search Section -->
                 <div class="sidebar-section">
                     <h3>📍 Add Location</h3>
@@ -927,7 +951,7 @@
                             <label for="bike-weight">Bike (lbs)</label>
                             <input type="number" id="bike-weight" value="70" min="20" max="200" step="5">
                         </div>
-                        <small style="grid-column:1/-1">Flat-ground estimate with a full battery. Hills, wind and drawing segments are excluded.</small>
+                        <small style="grid-column:1/-1">Full battery estimate at constant speed. Uses imported climb when available. Wind and drawn extras are excluded.</small>
                     </div>
                     <button class="action-btn action-btn-secondary" id="btn-calculate-range" style="width:100%;">
                         🔋 Calculate Range
@@ -1398,7 +1422,7 @@
             const exportBtn = document.getElementById('btn-export');
             const elevationDiv = document.getElementById('route-elevation');
             
-            if (waypoints.length > 0) {
+            if (imported || waypoints.length > 0) {
                 routeInfo.classList.add('has-route');
                 batterySection.classList.add('has-route');
             } else {
@@ -1602,17 +1626,12 @@
         }
         
         // Find charging stations along the route
-        function findChargersAlongRoute() {
-            if (!currentRoute || !currentRoute.coordinates || !chargingLoaded) {
-                // Enable charging layer if not loaded
-                if (!chargingLoaded) {
-                    document.getElementById('toggle-charging').checked = true;
-                    document.getElementById('toggle-charging').dispatchEvent(new Event('change'));
-                }
-                alert('Loading charging stations... Try again in a moment.');
-                return;
-            }
-            
+        async function findChargersAlongRoute() {
+            const selected=currentRoute;
+            if (!selected) return;
+            if (!chargingLoaded) await loadChargingStations();
+            if (selected !== currentRoute) return;
+            if (!chargingLoaded) {alert('Charging data unavailable. Try again later.');return;}
             // Search for chargers within X miles of the route
             const searchRadiusMeters = 1609.34 * 2; // 2 miles
             const routeCoords = currentRoute.coordinates;
@@ -1620,10 +1639,16 @@
             
             // Project onto each segment and measure distance along the track.
             const xy = routeCoords.map(p => L.Projection.SphericalMercator.project(p));
+            // Skip distant blocks of segments on long recordings.
+            const blocks=[];
+            for(let first=1; first<xy.length; first+=128) {
+                const end=Math.min(first+128,xy.length);
+                blocks.push({first,end,box:L.bounds(xy.slice(first-1,end))});
+            }
             const bounds = L.latLngBounds(routeCoords);
             const lengths = [0];
             for (let i = 1; i < xy.length; i++)
-                lengths.push(lengths.at(-1) + routeCoords[i-1].distanceTo(routeCoords[i]));
+                lengths.push(lengths.at(-1) + (selected.breaks?.has(i) ? 0 : routeCoords[i-1].distanceTo(routeCoords[i])));
             for (const station of chargingData) {
                 if (!station.lat || !station.lng) continue;
                 const location = L.latLng(station.lat, station.lng);
@@ -1631,7 +1656,12 @@
                     location.lng < bounds.getWest() - .06 || location.lng > bounds.getEast() + .06) continue;
                 const p = L.Projection.SphericalMercator.project(location);
                 let nearest = searchRadiusMeters, along = 0;
-                for (let i = 1; i < xy.length; i++) {
+                const scale = Math.cos(location.lat*Math.PI/180);
+                for (const {first,end,box} of blocks) {
+                    const pad=nearest/scale;
+                    if(p.x<box.min.x-pad || p.x>box.max.x+pad || p.y<box.min.y-pad || p.y>box.max.y+pad) continue;
+                    for (let i=first;i<end;i++) {
+                    if(selected.breaks?.has(i)) continue;
                     const a = xy[i-1], b = xy[i], dx = b.x-a.x, dy = b.y-a.y;
                     const t = Math.max(0, Math.min(1, ((p.x-a.x)*dx + (p.y-a.y)*dy)/(dx*dx+dy*dy || 1)));
                     const meters = Math.hypot(p.x-a.x-t*dx, p.y-a.y-t*dy) * Math.cos(location.lat*Math.PI/180);
@@ -1639,6 +1669,7 @@
                         nearest = meters;
                         along = lengths[i-1] + t*(lengths[i]-lengths[i-1]);
                     }
+                }
                 }
                 if (nearest < searchRadiusMeters) nearbyChargers.push({...station,
                     distanceFromRoute: nearest, routeProgress: Math.round(100 * along / lengths.at(-1))});
@@ -1649,12 +1680,13 @@
             
             // Show results
             if (nearbyChargers.length === 0) {
+                if (imported) { uiGPX('gpx-results').textContent='No stations within 2 miles of this track.';return; }
                 alert('No charging stations found within 2 miles of your route. You may need to adjust your route or plan for a longer detour to charge.');
                 return;
             }
             
             // Create popup with nearby chargers
-            const recDetail = document.getElementById('charging-rec-detail');
+            const recDetail = document.getElementById(imported ? 'gpx-results' : 'charging-rec-detail');
             let html = `<strong>Found ${nearbyChargers.length} charger${nearbyChargers.length > 1 ? 's' : ''} near route</strong><br>Check access and connector compatibility. Distances are straight-line offsets.<br>`;
             
             nearbyChargers.slice(0, 5).forEach((charger, i) => {
@@ -1671,6 +1703,7 @@
             }
             
             recDetail.innerHTML = html;
+            if (imported) uiGPX('gpx-results').scrollIntoView({block:'nearest'});
             
             // Enable charging layer and zoom to fit
             if (!map.hasLayer(chargingLayer)) {
@@ -1818,6 +1851,13 @@
         }
         
         function addWaypoint(lat, lng, name = null) {
+            if (imported) {
+                if (!imported.edit && !confirm('Add a stop to an editable copy? The track will remain unchanged.')) return;
+                imported.edit=true;
+                imported.stops.push({lat,lng,name:name || 'Stop '+(imported.stops.length+1),ele:null});
+                renderGPX(false);
+                return;
+            }
             const wp = { lat, lng, name: name || `Point ${waypoints.length + 1}` };
             waypoints.push(wp);
             updateWaypointMarkers();
@@ -1865,7 +1905,7 @@
         let lastClickTime = 0;
         
         map.on('click', function(e) {
-            if (freehandMode) return;
+            if (freehandMode || (imported && !imported.edit)) return;
             
             // Debounce: ignore clicks within 300ms of each other
             const now = Date.now();
@@ -1950,6 +1990,7 @@
         }
 
         function exportReady() {
+            if (imported) return !!currentRoute;
             return !freehandMode && (waypoints.length >= 2 ? !!currentRoute :
                 waypoints.length === 0 && freehandLayer.getLayers().length > 0);
         }
@@ -1965,12 +2006,13 @@
             const out = ['<?xml version="1.0" encoding="UTF-8"?>',
                 '<gpx version="1.1" creator="New England E-Bike Route Planner" xmlns="http://www.topografix.com/GPX/1/1">',
                 '<metadata>' + tag(name) + '<time>' + new Date().toISOString() + '</time></metadata>'];
-            for (const stop of stops) out.push('<wpt ' + pos(stop) + '>' + tag(stop.name) + '</wpt>');
+            const elev = p => Number.isFinite(p.ele) ? '<ele>'+p.ele.toFixed(3)+'</ele>' : '';
+            for (const stop of stops) out.push('<wpt ' + pos(stop) + '>' + elev(stop) + tag(stop.name) + '</wpt>');
             out.push('<trk>' + tag(name));
             for (const points of segments) {
                 if (points.length < 2) throw new Error('Incomplete path');
                 out.push('<trkseg>');
-                for (const p of points) out.push('<trkpt ' + pos(p) + '/>');
+                for (const p of points) out.push('<trkpt ' + pos(p) + '>' + elev(p) + (p.name ? tag(p.name) : '') + '</trkpt>');
                 out.push('</trkseg>');
             }
             out.push('</trk>', '</gpx>');
@@ -1980,28 +2022,33 @@
         function exportGPX() {
             if (!exportReady()) return;
             const parts = freehandLayer.getLayers().map(layer => layer.getLatLngs());
-            if (currentRoute) parts.unshift(currentRoute.coordinates);
-            const name = document.getElementById('ride-name').value.trim() ||
+            if (imported) parts.push(...imported.segments);
+            else if (currentRoute) parts.unshift(currentRoute.coordinates);
+            const name = document.getElementById('ride-name').value.trim() || imported?.name ||
                 (waypoints.length ? waypoints[0].name + ' to ' + waypoints.at(-1).name : 'E-Bike Ride');
             let gpx;
             try {
-                gpx = buildGPX(name, waypoints, parts);
+                gpx = buildGPX(name, imported ? imported.stops : waypoints, parts);
             } catch {
                 alert('Could not export a complete track. Check your stops and drawn paths.');
                 return;
             }
-            const url = URL.createObjectURL(new Blob([gpx], {type:'application/gpx+xml;charset=utf-8'}));
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = (name.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 90).replace(/^-+|-+$/g,'') || 'ne-ebike-route') + '.gpx';
+            downloadRide(new Blob([gpx], {type:'application/gpx+xml;charset=utf-8'}), (name.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 90).replace(/^-+|-+$/g,'') || 'ne-ebike-route') + '.gpx');
+        }
+        function downloadRide(blob,filename) {
+            const url=URL.createObjectURL(blob);
+            const a=document.createElement('a');
+            a.href=url;
+            a.download=filename;
             document.body.appendChild(a);
             a.click();
             a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 60000);
         }
 
-        function clearRoute() {
-            if (!confirm('Clear all waypoints and drawings?')) return;
+        function clearRoute(silent=false) {
+            if (silent !== true && !confirm('Clear the current ride, waypoints and drawings?')) return;
+            resetGPX();
             
             waypoints = [];
             document.getElementById('ride-name').value = '';
@@ -2032,6 +2079,7 @@
         function updateInstructions() {
             const instructions = document.getElementById('map-instructions');
             
+            if (imported) { instructions.classList.add('hidden'); return; }
             if (waypoints.length === 0) {
                 instructions.textContent = 'Click anywhere to start your route';
                 instructions.classList.remove('hidden');
@@ -2322,6 +2370,195 @@
         document.getElementById('btn-calculate-range').addEventListener('click', calculateRange);
         document.getElementById('btn-find-chargers').addEventListener('click', findChargersAlongRoute);
         
+
+        // An imported track is geometry, never a request for road directions.
+        const uiGPX = id => document.getElementById(id);
+        let imported = null;
+        const gpxDrawing = L.layerGroup().addTo(map);
+        const gpsRenderer = L.canvas({padding:0.3});
+        function parseRide(text, filename) {
+            if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw Error('Use a GPX file without document declarations.');
+            const doc = new DOMParser().parseFromString(text, 'application/xml');
+            const root = doc.documentElement;
+            if (doc.querySelector('parsererror') || root.localName !== 'gpx') throw Error('This file is not valid GPX XML.');
+            const children = (el,key) => Array.from(el?.children || []).filter(n => n.localName === key && n.namespaceURI === root.namespaceURI);
+            const field = (el,key) => children(el,key)[0]?.textContent.trim() || '';
+            let count = 0;
+            function point(node) {
+                if (++count > 150000) throw Error('Choose a smaller ride (up to 150,000 points).');
+                const lat = node.getAttribute('lat')?.trim(), lng = node.getAttribute('lon')?.trim();
+                if (!lat || !lng || !(Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180))
+                    throw Error('Invalid GPS coordinate. Check your file and try again.');
+                const elevation = field(node,'ele');
+                return {lat:Number(lat),lng:Number(lng),name:field(node,'name').slice(0,200),
+                    ele:elevation && Number.isFinite(Number(elevation)) ? Number(elevation) : null};
+            }
+            const tracks = children(root,'trk'), routes = children(root,'rte');
+            const segments = tracks.flatMap(t => children(t,'trkseg').map(seg => children(seg,'trkpt').map(point))).filter(seg => seg.length);
+            const useTracks = segments.length > 0;
+            let stops = children(root,'wpt').map(point);
+            if (!useTracks) {
+                for (const r of routes) {
+                    const points = children(r,'rtept').map(point);
+                    if (points.length) segments.push(points);
+                }
+                if (!stops.length) stops = segments.flat().filter(p=>p.name);
+            }
+            if (!segments.length || segments.some(s => s.length < 2)) throw Error('Choose a GPX track or route with at least two points per segment. Waypoints alone do not define a path.');
+            if (!segments.some(seg => seg.some(p => p.lat !== seg[0].lat || p.lng !== seg[0].lng))) throw Error('This file has no ride distance.');
+            const name = field(children(root,'metadata')[0],'name') || field((useTracks ? tracks : routes)[0],'name') || field(root,'name') || filename.replace(/\.gpx$/i,'');
+            return {segments, stops, name:name.slice(0,80), useTracks};
+        }
+
+        function resetGPX() {
+            imported = null;
+            gpxDrawing.clearLayers();
+            uiGPX('gpx-ride').hidden = true;
+            uiGPX('gpx-msg').textContent = 'Choose a file or drop it on the map. Your file stays in this browser.';
+            uiGPX('gpx-open').textContent = 'Import GPX';
+            uiGPX('btn-draw-mode').disabled = false;
+            uiGPX('btn-round-trip').disabled = false;
+            uiGPX('gpx-results').replaceChildren();
+        }
+
+        function renderGPX(fit = true) {
+            const g = imported;
+            const {segments,stops} = g;
+            const paths = segments.map(seg => seg.map(p=>L.latLng(p.lat,p.lng)));
+            let meters=0, gain=0, loss=0, elevation=true;
+            const breaks = new Set();
+            let index=0;
+            for (const [k,seg] of paths.entries()) {
+                breaks.add(index);
+                for (let i=0;i<seg.length;i++,index++) {
+                    const p=segments[k][i];
+                    if (p.ele == null) elevation=false;
+                    if (!i) continue;
+                    meters += seg[i-1].distanceTo(seg[i]);
+                    const delta=p.ele-segments[k][i-1].ele;
+                    gain+=Math.max(0,delta);
+                    loss+=Math.max(0,-delta);
+                }
+            }
+            const summary={totalDistance:meters,totalTime:meters/1609.344*240};
+            if (elevation) Object.assign(summary,{elevationGain:gain,elevationLoss:loss});
+            currentRoute={coordinates:paths.flat(),summary,breaks};
+            gpxDrawing.clearLayers();
+            uiGPX('gpx-results').replaceChildren();
+            uiGPX('gpx-ride').hidden=false;
+            uiGPX('gpx-open').textContent='Import another GPX';
+            uiGPX('gpx-title').textContent=g.name;
+            uiGPX('gpx-stats').textContent=[(meters/1609.344).toFixed(1)+' mi',index.toLocaleString()+' points',segments.length+' segment'+(segments.length===1?'':'s'),stops.length+' stops'].join(' · ');
+            uiGPX('gpx-msg').textContent=(g.edit ? 'Editing a copy. Tap the blue line and drag the handle to reshape it. Tap elsewhere to add a stop. Gray shows the source.' : 'No automatic rerouting. Select Edit copy to make changes.')+
+                (g.useTracks?'':' Route points are joined by straight lines.')+' Time estimated at 15 mph.'+(elevation?'':' Elevation unavailable.');
+            uiGPX('gpx-edit').textContent=g.edit?'Finish editing':'Edit copy';
+            uiGPX('btn-draw-mode').disabled=true;
+            uiGPX('btn-round-trip').disabled=true;
+            if (g.edit) L.polyline(g.original.segments,{renderer:gpsRenderer,interactive:false,color:'#64748b',weight:8,dashArray:'6 6'}).addTo(gpxDrawing);
+            let handle;
+            paths.forEach((seg,k)=>{
+                const line=L.polyline(seg,{renderer:gpsRenderer,weight:6,color:'#1264dd',opacity:0.95,smoothFactor:0, bubblingMouseEvents:false}).addTo(gpxDrawing);
+                line.on('click',e=>{
+                    if(!g.edit) return;
+                    if(handle) gpxDrawing.removeLayer(handle);
+                    let i=0;
+                    for(let j=1;j<seg.length;j++) if(seg[j].distanceTo(e.latlng)<seg[i].distanceTo(e.latlng)) i=j;
+                    handle=L.marker(seg[i],{draggable:true,title:'Drag to move track point',zIndexOffset:1500}).addTo(gpxDrawing);
+                    handle.on('dragend',()=>{
+                        const p=handle.getLatLng().wrap();
+                        if(Math.abs(p.lat)>90) return renderGPX(false);
+                        const old=segments[k][i];
+                        const moved={...old,lat:p.lat,lng:p.lng,ele:null};
+                        segments[k][i]=moved;
+                        if (!segments.some(s=>s.some(q=>q.lat!==s[0].lat||q.lng!==s[0].lng))) segments[k][i]=old;
+                        renderGPX(false);
+                    });
+                });
+            });
+            const coords=currentRoute.coordinates;
+            for(const [p,label,color] of [[coords[0],'Start','#087957'],[coords.at(-1),'Finish','#be3547']])
+                L.circleMarker(p,{radius:7,fillColor:color,fillOpacity:1,color:'#fff',weight:2,interactive:!g.edit}).bindTooltip(label).addTo(gpxDrawing);
+            const pins=L.markerClusterGroup({disableClusteringAtZoom:17,maxClusterRadius:35});
+            stops.forEach((p,i)=>{
+                const title=p.name || 'Stop '+(i+1);
+                const label=document.createElement('span');
+                label.textContent=title;
+                const marker=L.marker([p.lat,p.lng],{title,draggable:g.edit}).bindPopup(label);
+                marker.on('dragend',()=>{const q=marker.getLatLng().wrap();if(Math.abs(q.lat)<=90) stops[i]={...p,lat:q.lat,lng:q.lng,ele:null};renderGPX(false)});
+                pins.addLayer(marker);
+            });
+            if(stops.length) gpxDrawing.addLayer(pins);
+            updateRouteInfo();
+            const list=uiGPX('waypoints-list');
+            stops.slice(0,100).forEach((p,i)=>{
+                const row=document.createElement('div');
+                row.className='waypoint-item';
+                const label=document.createElement('button');
+                label.className='quick-btn';
+                label.textContent=p.name || 'Stop '+(i+1);
+                label.onclick=()=>map.setView([p.lat,p.lng],17);
+                row.append(label);
+                if(g.edit) {
+                    const remove=document.createElement('button');
+                    remove.className='waypoint-remove';
+                    remove.textContent='Remove';
+                    remove.onclick=()=>{stops.splice(i,1);renderGPX(false)};
+                    row.append(remove);
+                }
+                list.append(row);
+            });
+            if(stops.length>100) list.append('Showing first 100 stops. All are included in export.');
+            if(fit) map.fitBounds(L.latLngBounds(coords),{padding:[28,28],maxZoom:17});
+        }
+
+        let importAttempt=0;
+        async function openRide(file) {
+            if(!file) return;
+            const attempt=++importAttempt;
+            try {
+                if(file.size>16*1024*1024) throw Error('Choose a GPX file smaller than 16 MB.');
+                const raw=await file.text();
+                if(attempt!==importAttempt) return;
+                const original=parseRide(raw,file.name);
+                if((imported || waypoints.length || freehandLayer.getLayers().length || freehandMode) &&
+                    !confirm('Replace the current ride? Unsaved changes will be lost.')) return;
+                clearRoute(true);
+                imported={original,file,...structuredClone(original),edit:false};
+                uiGPX('ride-name').value=original.name;
+                renderGPX();
+                document.querySelector('.planner-sidebar').scrollTop=0;
+            } catch(e) {
+                uiGPX('gpx-msg').textContent='Import failed. '+e.message;
+            }
+        }
+        uiGPX('gpx-open').onclick=()=>uiGPX('gpx-file').click();
+        uiGPX('gpx-file').onchange=e=>{openRide(e.target.files[0]);e.target.value=''};
+        const dropArea=document.querySelector('.planner-container');
+        for(const event of ['dragover','drop','dragleave']) dropArea.addEventListener(event,e=>{
+            if(!e.dataTransfer.types.includes('Files')) return;
+            e.preventDefault();
+            dropArea.classList.toggle('gpx-over',event==='dragover');
+            if(event==='drop') openRide(e.dataTransfer.files[0]);
+        });
+        uiGPX('gpx-edit').onclick=()=>{imported.edit=!imported.edit;renderGPX(false)};
+        uiGPX('gpx-reverse').onclick=()=>{
+            imported.segments.reverse().forEach(seg=>seg.reverse());
+            imported.stops.reverse();
+            imported.reversed=!imported.reversed;
+            imported.name=imported.original.name+(imported.reversed?' (reversed)':'');
+            uiGPX('ride-name').value=imported.name;
+            renderGPX();
+        };
+        uiGPX('gpx-reset').onclick=()=>{
+            if(!confirm('Restore the original track and discard edits?')) return;
+            Object.assign(imported,structuredClone(imported.original),{edit:false,reversed:false});
+            uiGPX('ride-name').value=imported.name;
+            renderGPX();
+        };
+        uiGPX('gpx-source').onclick=()=>downloadRide(imported.file,imported.file.name.replace(/\.gpx$/i,'')+'-original.gpx');
+        uiGPX('gpx-save').onclick=exportGPX;
+        uiGPX('gpx-chargers').onclick=findChargersAlongRoute;
+
         // Location search handlers
         document.getElementById('btn-search-location').addEventListener('click', searchLocation);
         document.getElementById('location-input').addEventListener('keypress', (e) => {
