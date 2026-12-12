@@ -1068,7 +1068,7 @@
             <div class="map-container">
                 <section id="track-editor" aria-label="Track editor" hidden>
   <div class="ed-row" id="ed-modes">
-    <button data-mode="shape">Reshape</button><button data-mode="bike">Bike detour</button><button data-mode="section">Section</button><button data-mode="extend">Extend</button><button data-mode="stop">Add stop</button>
+    <button data-mode="bike">Auto route</button><button data-mode="shape">Manual</button><button data-mode="section">Section</button><button data-mode="extend">Extend</button><button data-mode="stop">Add stop</button>
     <button id="ed-done">Done</button>
   </div>
   <div class="ed-row">
@@ -1908,7 +1908,7 @@
             if (imported) {
                 if (!imported.edit && !confirm('Add a stop to an editable copy? The track will remain unchanged.')) return;
                 if(preview)return;
-                record();deselect();mode='shape';imported.edit=true;
+                record();deselect();mode='bike';imported.edit=true;
                 imported.stops.push({lat,lng,name:name || 'Stop '+(imported.stops.length+1),ele:null});
                 renderGPX(false);
                 return;
@@ -2469,7 +2469,7 @@
                 // Track edits use immutable point records. Each undo entry shares unchanged points.
         const edBar=uiGPX('track-editor'), edTools=uiGPX('ed-tools'), edTip=uiGPX('ed-tip');
         const viewport=map.getContainer(), handles=L.layerGroup().addTo(map);
-        let mode='shape', picked=null, second=null, before=[], after=[], preview=null, showSource=false;
+        let mode='bike', picked=null, second=null, before=[], after=[], preview=null, showSource=false;
         let lines=[], drag=null, serial=0, suppressUntil=0, message='', extendStart=false;
         const editing=()=>!!imported?.edit;
         function snapshot(){
@@ -2494,7 +2494,7 @@
         }
         function resetEditor(){
             drag=null;viewport.classList.remove('ed-drag');
-            mode='shape';before=[];after=[];showSource=extendStart=false;deselect();
+            mode='bike';before=[];after=[];showSource=extendStart=false;deselect();
             handles.clearLayers();lines=[];editorLayout(false);
         }
         function editorLayout(open){
@@ -2520,7 +2520,7 @@
             uiGPX('ed-distance').textContent=(currentRoute.summary.totalDistance/1609.344).toFixed(2)+' mi';
             let tip={
                 shape:'Drag the blue line or a white point. Click the line to insert a point. Click a point to delete or trim.',
-                bike:'Drag the line through a new street. Nearby endpoints and the drop point go to Google for a cycling preview.',
+                bike:'Drag to reroute. Google receives nearby endpoints and drag positions for cycling directions. Release to apply.',
                 section:'Choose two points on one segment. Then redraw between them, trim or split.',
                 extend:'Click the map to extend the selected end with straight segments.',
                 stop:'Click once to place a stop without changing the line. Drag a pin to move it or click it to rename or remove.'
@@ -2545,7 +2545,7 @@
             }else if(picked&&mode!=='stop'){
                 const {k,i}=picked, seg=imported.segments[k];
                 tip='Segment '+(k+1)+' · Point '+(i+1)+' of '+seg.length+(mode==='section'?' · Choose the second point.':'');
-                if(mode==='shape'){
+                if(mode==='shape'||mode==='bike'){
                     if(seg.length>2)tool('Delete point',()=>change(k,seg.filter((_,j)=>j!==i)));
                     if(i>0&&i<seg.length-1){
                         tool('Trim before',()=>change(k,seg.slice(i)));
@@ -2574,24 +2574,90 @@
             const {k,a,b,path}=preview,s=imported.segments[k];
             change(k,[...s.slice(0,a+1),...path.slice(1,-1),...s.slice(b)]);
         }
-        async function requestBike(k,a,b,via){
-            if(!window.google?.maps?.DirectionsService){edTip.textContent='Bike directions unavailable. Use Reshape instead.';return}
-            const s=imported.segments[k], token=++serial;
+        // Request only the edited stretch. No GPX file, stop names or metadata are sent.
+        let directions;
+        const gap=(p,q)=>L.latLng(p).distanceTo(q);
+        const metersOf=pts=>pts.reduce((sum,p,i)=>i?sum+gap(pts[i-1],p):sum,0);
+        async function cyclePath(start,end,via){
+            if(!window.google?.maps?.DirectionsService)throw Error('Cycling directions unavailable');
+            directions ||= new google.maps.DirectionsService();
             const pos=p=>({lat:p.lat,lng:p.lng});
+            const req={origin:pos(start),destination:pos(end),travelMode:google.maps.TravelMode.BICYCLING};
+            if(via)req.waypoints=[{location:pos(via),stopover:true}];
+            let timer;
+            try{
+                const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Directions timed out')),12000)});
+                const result=await Promise.race([directions.route(req),timeout]);
+                const legs=result.routes[0].legs;
+                if(!legs.length || (via&&legs.length!==2))throw Error('Incomplete route');
+                const path=[];
+                for(const leg of legs)for(const step of leg.steps)for(const p of step.path){
+                    const pt={lat:p.lat(),lng:p.lng(),ele:null};
+                    if(!path.length||gap(path.at(-1),pt)>.25)path.push(pt);
+                }
+                if(path.length<2||gap(path[0],start)>60||gap(path.at(-1),end)>60||
+                    (via&&!path.some(p=>gap(p,via)<75)))throw Error('No close bike route');
+                if(gap(path[0],start)<1)path.shift();
+                if(path.length&&gap(path.at(-1),end)<1)path.pop();
+                return [start,...path,end];
+            }finally{clearTimeout(timer)}
+        }
+        function routedDrag(d,q){
+            const s=imported.segments[d.k];
+            const center=map.containerPointToLatLng(d.foot||d.start);
+            const span=Math.max(180,Math.min(850,1.25*gap(center,q)));
+            let a=Math.max(0,d.i-1),b=Math.min(s.length-1,d.insert?d.i:d.i+1);
+            let left=gap(center,s[a]),right=gap(center,s[b]);
+            while(a>0&&left<span){left+=gap(s[a],s[a-1]);a--}
+            while(b<s.length-1&&right<span){right+=gap(s[b],s[b+1]);b++}
+            const pending=cyclePath(s[a],s[b],q).then(path=>{
+                const next=[...s.slice(0,a),...path,...s.slice(b+1)];
+                if(!valid(next))return null;
+                return {next,delta:metersOf(path)-metersOf(s.slice(a,b+1))};
+            }).catch(()=>null);
+            d.job={q,pending};
+            return pending;
+        }
+        function previewDrag(d){
+            if(drag!==d||d.busy)return;
+            clearTimeout(d.timer);
+            const wait=Math.max(0,(d.last||0)+550-performance.now());
+            if(wait){d.timer=setTimeout(()=>previewDrag(d),wait+5);return}
+            const q=d.target;
+            if(d.job&&gap(d.job.q,q)<5)return;
+            d.busy=true;d.last=performance.now();
+            routedDrag(d,q).then(result=>{
+                if(drag!==d)return;
+                d.busy=false;
+                if(result){
+                    lines[d.k].setLatLngs(result.next);
+                    uiGPX('ed-distance').textContent=((currentRoute.summary.totalDistance+result.delta)/1609.344).toFixed(2)+' mi';
+                    edTip.textContent='Live bike route · Release to apply. Esc cancels.';
+                }else edTip.textContent='No bike route here. Try a nearby street or path.';
+                if(gap(q,d.target)>=5)previewDrag(d);
+            });
+        }
+        async function finishReroute(d,q){
+            const token=++serial;
+            preview={automatic:true};message='';refreshTools();
+            edTip.textContent='Updating bike route…';
+            const result=await (d.job&&gap(d.job.q,q)<2?d.job.pending:routedDrag(d,q));
+            if(token!==serial)return;
+            preview=null;
+            if(!result){
+                message='No nearby bike route found. Your ride is unchanged. Try a different street or use Manual.';
+                renderGPX(false);return;
+            }
+            change(d.k,result.next);
+            edTip.textContent='Rerouted · '+(result.delta>=0?'+':'')+(result.delta/1609.344).toFixed(2)+' mi. Drag again or use Undo.';
+        }
+        async function requestBike(k,a,b,via){
+            const s=imported.segments[k], token=++serial;
             preview={k,a,b};message='';refreshTools();
             try{
-                const req={origin:pos(s[a]),destination:pos(s[b]),travelMode:google.maps.TravelMode.BICYCLING};
-                if(via)req.waypoints=[{location:pos(via),stopover:true}];
-                const result=await new google.maps.DirectionsService().route(req);
+                const path=await cyclePath(s[a],s[b],via);
                 if(token!==serial)return;
-                const path=[s[a]];
-                for(const leg of result.routes[0].legs)for(const step of leg.steps)for(const p of step.path){
-                    const pt={lat:p.lat(),lng:p.lng(),ele:null};
-                    if(L.latLng(path.at(-1)).distanceTo(pt)>0.25)path.push(pt);
-                }
-                if(path.length<2)throw Error();
-                if(L.latLng(path.at(-1)).distanceTo(s[b])<0.25)path.pop();
-                path.push(s[b]);preview.path=path;
+                preview.path=path;
                 renderGPX(false);
                 map.fitBounds(L.latLngBounds(path),{padding:[35,35],maxZoom:18});
             }catch{
@@ -2612,9 +2678,9 @@
                 if(q.distanceTo(extendStart?seg[0]:seg.at(-1))>0.2)change(k,extendStart?[pt,...seg]:[...seg,pt]);
             }else if(mode==='stop'){
                 record();imported.stops.push({...pt,name:'Stop '+(imported.stops.length+1)});
-                mode='shape';deselect();renderGPX(false);
+                mode='bike';deselect();renderGPX(false);
             }else if(mode==='section'&&second){draft.push(pt);renderGPX(false)}
-            else if(mode==='shape'&&picked){deselect();renderGPX(false)}
+            else if(['bike','shape'].includes(mode)&&picked){deselect();renderGPX(false)}
         }
         function choosePoint(k,i){
             if(mode==='section'&&picked&&picked.k===k&&picked.i!==i&&!second){
@@ -2673,7 +2739,7 @@
         }
         function block(e){e.preventDefault();e.stopImmediatePropagation()}
         viewport.addEventListener('pointerdown',e=>{
-            if(!editing()||preview||!e.isPrimary||e.button!==0||!['shape','section','bike'].includes(mode)||
+            if(!editing()||preview||drag||!e.isPrimary||e.button!==0||!['shape','section','bike'].includes(mode)||
                 e.target.closest('.leaflet-control,.leaflet-popup,.leaflet-marker-icon:not(.ed-knob)'))return;
             const start=position(e),hit=nearest(start,e.pointerType==='mouse'?11:18);
             if(!hit)return;
@@ -2696,6 +2762,11 @@
                 drag.pin=L.circleMarker(s[i],{radius:8,fillOpacity:1,color:'white',fillColor:'#f59e0b',interactive:false}).addTo(handles);
             }
             const q=draggedPoint(e);
+            if(mode==='bike'){
+                drag.pin.setLatLng(q);drag.target=q;
+                if(!drag.job)edTip.textContent='Finding a bike route…';
+                previewDrag(drag);return;
+            }
             drag.temp[i]=q;drag.pin.setLatLng(q);lines[k].setLatLngs(drag.temp);
             const dist=(a,b)=>a&&b?L.latLng(a).distanceTo(b):0;
             const left=s[i-1], right=s[insert?i:i+1];
@@ -2705,6 +2776,7 @@
         function endDrag(e){
             if(!drag||drag.id!==e.pointerId)return;
             block(e);
+            const gesture=drag; clearTimeout(gesture.timer);
             const {k,i,insert,moved,foot}=drag,s=imported.segments[k];
             drag=null;suppressUntil=performance.now()+300;
             viewport.classList.remove('ed-drag');
@@ -2712,13 +2784,9 @@
             if(e.type!=='pointerup'){renderGPX(false);return}
             if(mode==='section'){if(second){edTip.textContent='Apply or cancel the current section first.';return}choosePoint(k,insert&&map.latLngToContainerPoint(s[i-1]).distanceTo(foot)<map.latLngToContainerPoint(s[i]).distanceTo(foot)?i-1:i);return}
             if(mode==='bike'){
-                renderGPX(false);
-                if(!moved){edTip.textContent='Drag the blue line to a street you want to ride through.';return}
-                let a=Math.max(i-1,0), b=Math.min(insert?i:i+1,s.length-1);
-                const anchor=L.latLng(s[i]);
-                while(a>0&&anchor.distanceTo(s[a])<220)a--;
-                while(b<s.length-1&&anchor.distanceTo(s[b])<220)b++;
-                requestBike(k,a,b,draggedPoint(e));return;
+                if(!moved){choosePoint(k,i);return}
+                if(gesture.start.distanceTo(position(e))<4){renderGPX(false);return}
+                finishReroute(gesture,draggedPoint(e));return;
             }
             if(!moved&&!insert){choosePoint(k,i);return}
             const q=moved?draggedPoint(e):map.containerPointToLatLng(foot);
@@ -2771,8 +2839,17 @@
         uiGPX('ed-source').onclick=()=>{showSource=!showSource;renderGPX(false)};
         uiGPX('ed-done').onclick=()=>uiGPX('gpx-edit').click();
         document.addEventListener('keydown',e=>{
-            if(!editing()||drag||e.target.closest('input,textarea,select,[contenteditable]'))return;
-            if(e.key==='Escape'){mode='shape';cancelPreview();map.closePopup();return}
+            if(!editing()||e.target.closest('input,textarea,select,[contenteditable]'))return;
+            if(drag){
+                if(e.key==='Escape'){
+                    const id=drag.id;clearTimeout(drag.timer);drag=null;
+                    if(viewport.hasPointerCapture(id))viewport.releasePointerCapture(id);
+                    viewport.classList.remove('ed-drag');suppressUntil=performance.now()+350;
+                    renderGPX(false);
+                }
+                return;
+            }
+            if(e.key==='Escape'){mode='bike';cancelPreview();map.closePopup();return}
             if(draft.length&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){
                 e.preventDefault();draft.pop();renderGPX(false);return;
             }
@@ -2780,7 +2857,7 @@
             const key=e.key.toLowerCase();
             if((e.ctrlKey||e.metaKey)&&['z','y'].includes(key)){
                 e.preventDefault();uiGPX(key==='y'||e.shiftKey?'ed-redo':'ed-undo').click();
-            }else if((e.key==='Delete'||e.key==='Backspace')&&picked&&mode==='shape'){
+            }else if((e.key==='Delete'||e.key==='Backspace')&&picked&&['bike','shape'].includes(mode)){
                 e.preventDefault();const {k,i}=picked,s=imported.segments[k];if(s.length>2)change(k,s.filter((_,j)=>j!==i));
             }
         });
@@ -2827,7 +2904,7 @@
             uiGPX('gpx-open').textContent='Import another GPX';
             uiGPX('gpx-title').textContent=g.name;
             uiGPX('gpx-stats').textContent=[(meters/1609.344).toFixed(1)+' mi',index.toLocaleString()+' points',segments.length+' segment'+(segments.length===1?'':'s'),stops.length+(stops.length===1?' stop':' stops')].join(' · ');
-            uiGPX('gpx-msg').textContent=(g.edit ? 'Drag the blue line to reshape your copy. Use Add stop for separate pins.' : 'No automatic rerouting. Select Edit copy to make changes.')+
+            uiGPX('gpx-msg').textContent=(g.edit ? 'Auto route follows bike directions. Use Manual for off-road edits and Add stop for pins.' : 'Original path preserved until edited. Select Edit copy to reroute.')+
                 (g.useTracks?'':' Route points are joined by straight lines.')+' Time estimated at 15 mph.'+(elevation?'':' Elevation unavailable.');
             uiGPX('gpx-edit').textContent=g.edit?'Finish editing':'Edit copy';
             uiGPX('btn-draw-mode').disabled=true;
@@ -2902,7 +2979,7 @@
             if(event==='drop') openRide(e.dataTransfer.files[0]);
         });
         uiGPX('gpx-edit').onclick=()=>{
-            deselect();mode='shape';map.closePopup();
+            deselect();mode='bike';map.closePopup();
             imported.edit=!imported.edit;renderGPX(false);
             if(imported.edit)uiGPX('ed-fit').click();
         };
