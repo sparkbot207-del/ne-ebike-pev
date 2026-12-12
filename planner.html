@@ -44,6 +44,22 @@
             padding-top: 70px;
         }
         
+        .guide-button,#ride-guide button {cursor:pointer;font-size:14px;color:#80f3e0;background:#133049;border:1px solid #428b99;border-radius:8px;padding:8px 13px;font-family:inherit;font-weight:600}
+        .planner-header .guide-button {float:right;margin-left:6px}
+        #track-editor .guide-button {color:#80f3e0;border-color:#428b99}
+        #ride-guide {position:fixed;inset:0;margin:auto;width:min(530px,94vw);max-height:86dvh;padding:0;background:#0f1d33;color:#e2ecfa;border:1px solid #446083;border-radius:16px;overflow:auto;overscroll-behavior:contain;font-size:15px;line-height:1.5}
+        #ride-guide::backdrop {background:#020817b8}
+        #ride-guide header {position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;background:#0f1d33;padding:14px 18px;border-bottom:1px solid #344962}
+        #ride-guide h2 {font-size:19px;color:white;margin:0}
+        #ride-guide section {padding:16px 18px}
+        #ride-guide p {margin:0 0 12px}
+        #ride-guide details {border-top:1px solid #344962;padding:11px 0}
+        #ride-guide summary {cursor:pointer;color:#83ede0;font-weight:600}
+        #ride-guide details p {margin:10px 0 0}
+        .ride-key {display:inline-flex;gap:6px;align-items:center;font-size:13px;font-weight:600;color:white}
+        .ride-key::before {content:"";width:23px;height:6px;border-radius:4px;background:#438fff}
+        .ride-key.proposed::before {background:#ff792e}
+        #ed-tools .ride-key {margin-right:5px}
         .planner-header {
             background: rgba(0,0,0,0.3);
             padding: 1rem 2rem;
@@ -867,6 +883,29 @@
 </style>
 </head>
 <body>
+    <dialog id="ride-guide" aria-labelledby="guide-title">
+      <header><h2 id="guide-title">Route planner help</h2><form method="dialog"><button autofocus>Close</button></form></header>
+      <section>
+        <p><span class="ride-key">Blue · Current route</span><br>White arrows show which way you’ll ride. Drag the line or a white circle to edit it.</p>
+        <p><span class="ride-key proposed">Orange · Proposed change</span><br>During detour review, follow the orange line to see what would replace that stretch of blue. The mileage shown with + or − is the difference for your ride.</p>
+        <p><strong>Apply detour</strong> accepts the orange section. <strong>Cancel</strong> keeps the blue route. Closing this guide leaves your choice open.</p>
+        <details><summary>Why did my drag need approval?</summary>
+          <p>Auto route follows cycling directions. Most edits take effect when you release. A possible U-turn or a change of more than half a mile opens a preview. Zoom in and check the streets before applying it.</p>
+        </details>
+        <details><summary>Plan a ride or edit a GPX</summary>
+          <p>Search for a starting point and destination, or choose them on the map. To work on a saved ride, choose <strong>Import GPX</strong>, then <strong>Edit copy</strong>.</p>
+          <p><strong>Auto route</strong> sends nearby endpoints and drag locations to Google for cycling directions. <strong>Manual</strong> moves points directly without snapping to roads.</p>
+        </details>
+        <details><summary>Change a section, extend, or add a stop</summary>
+          <p><strong>Section</strong> lets you pick two points on the same segment and redraw the stretch between them. Orange also marks your draft while drawing.</p>
+          <p><strong>Extend</strong> adds straight lines at the chosen end. <strong>Add stop</strong> places a separate pin without changing the route.</p>
+        </details>
+        <details><summary>Undo, compare, and export</summary>
+          <p>Use <strong>Undo</strong> or <strong>Redo</strong> to step through edits. <strong>Original</strong> shows the imported track as a dashed gray line. <strong>Fit ride</strong> brings the whole route into view.</p>
+          <p>Apply or cancel any preview, then choose <strong>Export GPX</strong> to download the edited ride for your GPS app. <strong>Save original</strong> downloads the original file. Export before refreshing.</p>
+        </details>
+      </section>
+    </dialog>
     <!-- Navigation -->
     <nav class="nav scrolled">
         <div class="nav-container">
@@ -890,6 +929,7 @@
 
     <div class="planner-container">
         <div class="planner-header">
+            <button class="guide-button" aria-haspopup="dialog" aria-controls="ride-guide">Help</button>
             <h1>🗺️ Route Planner</h1>
             <p>Plan your ride with bike-friendly directions, rail trails, and charging stations</p>
         </div>
@@ -1074,7 +1114,7 @@
   <div class="ed-row">
     <button id="ed-undo" title="Undo (Ctrl+Z)">Undo</button><button id="ed-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
     <button id="ed-fit">Fit ride</button><button id="ed-source" aria-pressed="false">Original</button>
-    <span id="ed-tools"></span><strong id="ed-distance"></strong>
+    <button class="guide-button" aria-haspopup="dialog" aria-controls="ride-guide">Help</button><span id="ed-tools"></span><strong id="ed-distance"></strong>
   </div>
   <div id="ed-tip" role="status"></div>
 </section>
@@ -1103,6 +1143,11 @@
         // ============================================
         
         // Initialize map centered on New England
+        const rideGuide=document.getElementById('ride-guide');
+        document.querySelectorAll('.guide-button').forEach(button=>{
+            button.onclick=()=>{rideGuide.showModal();rideGuide.scrollTop=0};
+        });
+        rideGuide.addEventListener('keydown',event=>event.stopPropagation());
         const map = L.map('planner-map').setView([43.0, -71.5], 7);
         
         // Base map layers
@@ -2530,7 +2575,13 @@
                 stop:'Click once to place a stop without changing the line. Drag a pin to move it or click it to rename or remove.'
             }[mode];
             if(preview){
-                if(preview.path)tool('Apply detour',applyPreview,true);
+                if(preview.path){
+                    for(const [label,style] of [['Blue · Current',''],['Orange · Proposed',' proposed']]){
+                        const key=document.createElement('span');
+                        key.className='ride-key'+style;key.textContent=label;edTools.append(key);
+                    }
+                    tool('Apply detour',applyPreview,true);
+                }
                 tool('Cancel',cancelPreview);
                 tip=preview.path?'Orange is the proposed path. Blue is the current track.':'Calculating bicycle directions…';
             }else if(mode==='extend'){
@@ -3121,5 +3172,6 @@
 <script src="analytics.js"></script>
 </body>
 </html>
+
 
 
