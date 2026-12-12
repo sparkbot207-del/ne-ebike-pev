@@ -585,7 +585,7 @@
     <nav class="nav scrolled" style="z-index: 9999; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: #0f172a !important;">
         <div class="nav-container" style="position: relative;">
             <a href="/" class="nav-logo">⚡ New England E-Bike and PEV</a>
-            <div class="nav-links">
+            <div class="nav-links" id="primary-links">
                 <a href="/laws">Laws</a>
                 <a href="/routes">Routes</a>
                 <a href="/planner">Planner</a>
@@ -594,7 +594,7 @@
                 <a href="/calculator">Calculator</a>
                 <a href="https://www.facebook.com/groups/573295111141320/" target="_blank" class="nav-cta">Join Facebook</a>
             </div>
-            <button class="nav-toggle" aria-label="Toggle menu">
+            <button class="nav-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="primary-links">
                 <span></span>
                 <span></span>
                 <span></span>
@@ -835,7 +835,7 @@
                 <p>&copy; 2026 New England E-Bike and PEV Community. Ride safe! ⚡</p>
             </div>
         </div>
-    </footer>
+    <p style="text-align:center"><a href="/privacy" style="color:inherit;text-decoration:underline">Privacy</a></p></footer>
 
     <!-- Leaflet JS -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -1523,15 +1523,7 @@
         document.getElementById('state-filter').addEventListener('change', searchTrails);
         
         // Mobile nav toggle
-        const navToggle = document.querySelector('.nav-toggle');
-        const navLinks = document.querySelector('.nav-links');
         
-        // Debug removed
-        
-        navToggle.addEventListener('click', () => {
-            navLinks.classList.toggle('active');
-            navToggle.classList.toggle('active');
-        });
     </script>
     
     <style>
@@ -1540,6 +1532,7 @@
             50% { transform: scale(1.1); }
         }
     </style>
+<script src="/navigation.js"></script>
 <script src="analytics.js"></script>
 </body>
 </html>

@@ -197,7 +197,7 @@
     <nav class="nav">
         <div class="nav-container">
             <a href="/" class="nav-logo">⚡ New England E-Bike and PEV</a>
-            <div class="nav-links">
+            <div class="nav-links" id="primary-links">
                 <a href="/laws">Laws</a>
                 <a href="/routes">Routes</a>
                 <a href="/planner">Planner</a>
@@ -206,7 +206,7 @@
                 <a href="/calculator">Calculator</a>
                 <a href="https://www.facebook.com/groups/573295111141320/" target="_blank" class="nav-cta">Join Facebook</a>
             </div>
-            <button class="nav-toggle" aria-label="Toggle menu">
+            <button class="nav-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="primary-links">
                 <span></span>
                 <span></span>
                 <span></span>
@@ -382,8 +382,9 @@
         <div class="container">
             <p>New England E-Bike — Your resource for e-biking in Maine, New Hampshire, Vermont, Massachusetts, Rhode Island, and Connecticut.</p>
         </div>
-    </footer>
+    <p style="text-align:center"><a href="/privacy" style="color:inherit;text-decoration:underline">Privacy</a></p></footer>
 
-    <script src="analytics.js"></script>
+    <script src="/navigation.js"></script>
+<script src="analytics.js"></script>
 </body>
 </html>

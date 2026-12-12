@@ -301,7 +301,7 @@
     <nav class="nav">
         <div class="nav-container">
             <a href="/" class="nav-logo">⚡ New England E-Bike and PEV</a>
-            <div class="nav-links">
+            <div class="nav-links" id="primary-links">
                 <a href="/laws">Laws</a>
                 <a href="/routes">Routes</a>
                 <a href="/planner">Planner</a>
@@ -310,7 +310,7 @@
                 <a href="/calculator" class="active">Calculator</a>
                 <a href="https://www.facebook.com/groups/573295111141320/" target="_blank" class="nav-cta">Join Facebook</a>
             </div>
-            <button class="nav-toggle" aria-label="Toggle menu">
+            <button class="nav-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="primary-links">
                 <span></span>
                 <span></span>
                 <span></span>
@@ -562,7 +562,7 @@
                 <span class="range-number" id="rangeResult">32</span>
                 <span class="range-unit">miles</span>
             </div>
-            <p style="color: #aaa;" id="rangeSubtext">Conservative estimate for planning purposes</p>
+            <p style="color: #aaa;" id="rangeSubtext" role="status">Conservative estimate for planning purposes</p>
             
             <div class="range-breakdown">
                 <div class="breakdown-item">
@@ -626,7 +626,7 @@
 
     <footer>
         <p>© 2026 New England E-Bike Community | <a href="https://www.facebook.com/groups/newenglandebike">Join our Facebook Group</a></p>
-    </footer>
+    <p style="text-align:center"><a href="/privacy" style="color:inherit;text-decoration:underline">Privacy</a></p></footer>
 
     <script>
         // Range Calculator Logic
@@ -642,7 +642,7 @@
             if (tempF >= 50) return 1.0 - (68 - tempF) * 0.005; // -0.5% per degree
             if (tempF >= 32) return 0.91 - (50 - tempF) * 0.01; // -1% per degree
             if (tempF >= 14) return 0.73 - (32 - tempF) * 0.015; // -1.5% per degree
-            return 0.46 - (14 - tempF) * 0.02; // Very cold, steep losses
+            return Math.max(0, 0.46 - (14 - tempF) * 0.02); // Very cold, steep losses
         }
         
         function calculate() {
@@ -661,7 +661,7 @@
             const assistLevel = parseInt(document.getElementById('assistLevel').value);
             const avgSpeed = parseFloat(document.getElementById('avgSpeed').value);
             const riderEffort = parseFloat(document.getElementById('riderEffort').value);
-            const temperature = parseFloat(document.getElementById('temperature').value) || 65;
+            const temperature = Number(document.getElementById('temperature').value || 65);
             const wind = parseFloat(document.getElementById('wind').value);
             
             // Calculate peak power from controller amps if provided
@@ -755,7 +755,7 @@
             const effectiveUsable = usableBattery - elevationCost;
             
             // Final range
-            let conservativeRange = Math.max(5, effectiveUsable / whPerMile);
+            let conservativeRange = whPerMile > 0 ? Math.max(0, effectiveUsable / whPerMile) : 0;
             let optimisticRange = conservativeRange * 1.2;
             
             // Ensure reasonable bounds
@@ -783,7 +783,11 @@
             
             // Update subtext based on conditions
             let subtext = 'Conservative estimate for planning purposes';
-            if (temperature < 32) {
+            if (tempFactor === 0) {
+                subtext = 'Temperature outside the range of this estimate. No usable range predicted.';
+            } else if (effectiveUsable <= 0) {
+                subtext = 'The estimated climb uses all available energy. Reduce the climb or increase battery capacity.';
+            } else if (temperature < 32) {
                 subtext = '⚠️ Cold weather significantly impacts range';
             } else if (terrain >= 4 && elevation > 1500) {
                 subtext = '⚠️ Challenging terrain - plan extra battery margin';
@@ -834,13 +838,7 @@
         updateBatteryWh();
         
         // Navigation toggle (mobile)
-        const navToggle = document.querySelector('.nav-toggle');
-        const navLinks = document.querySelector('.nav-links');
         
-        navToggle.addEventListener('click', () => {
-            navLinks.classList.toggle('active');
-            navToggle.classList.toggle('active');
-        });
         
         // Navbar background on scroll
         window.addEventListener('scroll', () => {
@@ -854,6 +852,7 @@
     </script>
     
     <!-- Analytics Tracker (DEMO) -->
-    <script src="analytics/tracker.js"></script>
+    <script src="/navigation.js"></script>
+
 </body>
 </html>

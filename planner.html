@@ -820,16 +820,17 @@
     <nav class="nav scrolled">
         <div class="nav-container">
             <a href="/" class="nav-logo">⚡ New England E-Bike and PEV</a>
-            <div class="nav-links">
+            <div class="nav-links" id="primary-links">
                 <a href="/laws">Laws</a>
                 <a href="/routes">Routes</a>
                 <a href="/planner">Planner</a>
                 <a href="/shops">Shops</a>
                 <a href="/guides">Guides</a>
                 <a href="/calculator">Calculator</a>
+                <a href="/privacy">Privacy</a>
                 <a href="https://www.facebook.com/groups/573295111141320/" target="_blank" class="nav-cta">Join Facebook</a>
             </div>
-            <button class="nav-toggle" aria-label="Toggle menu">
+            <button class="nav-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="primary-links">
                 <span></span>
                 <span></span>
                 <span></span>
@@ -976,6 +977,7 @@
                         <button class="action-btn action-btn-primary" id="btn-export" disabled>
                             📥 Export GPX
                         </button>
+                        <button class="action-btn action-btn-secondary" id="btn-draw-mode">Freehand Draw</button>
                         <button class="action-btn action-btn-danger" id="btn-clear">
                             🗑️ Clear Route
                         </button>
@@ -998,6 +1000,7 @@
             <!-- Map -->
             <div class="map-container">
                 <div id="planner-map"></div>
+                <div class="mode-indicator" id="mode-indicator" role="status">Draw a path. Select the last point again to finish. Distance and range cover routed segments only.</div>
                 <div class="map-instructions" id="map-instructions">
                     Click anywhere to start your route
                 </div>
@@ -1025,7 +1028,7 @@
         
         // Base map layers
         const streetMap = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '© OpenStreetMap | Routing: OSRM',
+            attribution: '© OpenStreetMap | Routing: Google',
             maxZoom: 19,
             maxNativeZoom: 19
         });
@@ -1286,7 +1289,7 @@
                     const route = result.routes[0];
                     
                     // Decode the overview polyline
-                    const path = google.maps.geometry.encoding.decodePath(route.overview_polyline);
+                    const path = route.overview_path || google.maps.geometry.encoding.decodePath(route.overview_polyline);
                     const coordinates = path.map(p => L.latLng(p.lat(), p.lng()));
                     
                     // Sum up distance and duration across all legs
@@ -1334,23 +1337,24 @@
         });
         
         function updateRoute() {
-            if (waypoints.length < 2) {
-                if (routingControl) {
-                    map.removeControl(routingControl);
-                    routingControl = null;
-                }
-                currentRoute = null;
-                updateRouteInfo();
+            currentRoute = null;
+            document.getElementById('trail-suggestion')?.remove();
+            if (routingControl) {
+                map.removeControl(routingControl);
+                routingControl = null;
+            }
+            updateRouteInfo();
+            showLoading(false);
+            if (waypoints.length < 2) return;
+            if (!window.google?.maps?.DirectionsService) {
+                alert('Routing is unavailable. Reload the page and try again.');
                 return;
             }
-            
             showLoading(true);
             
             const waypointLatLngs = waypoints.map(wp => L.latLng(wp.lat, wp.lng));
             
-            if (routingControl) {
-                routingControl.setWaypoints(waypointLatLngs);
-            } else {
+            {
                 // Use Google Directions API (BICYCLING mode - bike lanes, paths, avoids highways)
                 routingControl = L.Routing.control({
                     waypoints: waypointLatLngs,
@@ -1368,7 +1372,9 @@
                     createMarker: () => null // We manage our own markers
                 }).addTo(map);
                 
+                const activeControl = routingControl;
                 routingControl.on('routesfound', function(e) {
+                    if (routingControl !== activeControl) return;
                     currentRoute = e.routes[0];
                     updateRouteInfo();
                     showLoading(false);
@@ -1378,6 +1384,9 @@
                 });
                 
                 routingControl.on('routingerror', function(e) {
+                    if (routingControl !== activeControl) return;
+                    currentRoute = null;
+                    updateRouteInfo();
                     console.error('Routing error:', e);
                     showLoading(false);
                     alert('Could not find a bike route.\n\nMake sure your waypoints are on or near roads.');
@@ -1424,7 +1433,7 @@
                 document.getElementById('route-distance').textContent = '0';
                 document.getElementById('route-time').textContent = '0';
                 elevationDiv.style.display = 'none';
-                exportBtn.disabled = waypoints.length < 2;
+                exportBtn.disabled = freehandLayer.getLayers().length === 0;
             }
             
             // Update waypoints list
@@ -1439,7 +1448,7 @@
                 item.className = 'waypoint-item';
                 item.innerHTML = `
                     <div class="waypoint-marker ${isStart ? 'start' : isEnd ? 'end' : ''}">${index + 1}</div>
-                    <span class="waypoint-name">${wp.name || `Point ${index + 1}`}</span>
+                    <span class="waypoint-name">${xmlText(wp.name || `Point ${index + 1}`)}</span>
                     <button class="waypoint-remove" onclick="removeWaypoint(${index})">×</button>
                 `;
                 list.appendChild(item);
@@ -1664,11 +1673,13 @@
         
         // Check for rail trails near the route
         async function checkForNearbyTrails() {
+            const checkedRoute = currentRoute;
             if (!currentRoute || !currentRoute.coordinates) return;
             
             // Make sure rail trails are loaded
             if (railTrailsData.length === 0) {
                 await loadRailTrails();
+                if (checkedRoute !== currentRoute) return;
             }
             
             const routeCoords = currentRoute.coordinates;
@@ -1831,7 +1842,7 @@
                     updateRoute();
                 });
                 
-                marker.bindPopup(`<strong>${wp.name}</strong><br><button class="popup-btn popup-btn-add" onclick="removeWaypoint(${index}); map.closePopup();">Remove</button>`);
+                marker.bindPopup(`<strong>${xmlText(wp.name)}</strong><br><button class="popup-btn popup-btn-add" onclick="removeWaypoint(${index}); map.closePopup();">Remove</button>`);
                 
                 waypointsLayer.addLayer(marker);
             });
@@ -1892,6 +1903,7 @@
                 btn.classList.remove('action-btn-secondary');
                 btn.classList.add('action-btn-primary');
                 indicator.classList.add('active');
+                document.getElementById('map-instructions').classList.add('hidden');
                 drawControl.enable();
             } else {
                 btn.innerHTML = '✏️ Freehand Draw';
@@ -1899,11 +1911,17 @@
                 btn.classList.remove('action-btn-primary');
                 indicator.classList.remove('active');
                 drawControl.disable();
+                updateInstructions();
             }
         }
         
+        map.on(L.Draw.Event.DRAWSTOP, () => {
+            if (freehandMode) toggleFreehandMode();
+        });
         map.on(L.Draw.Event.CREATED, function(e) {
             freehandLayer.addLayer(e.layer);
+            document.getElementById('btn-export').disabled = false;
+            
         });
         
         document.addEventListener('keydown', function(e) {
@@ -1915,9 +1933,13 @@
         // ============================================
         // GPX EXPORT
         // ============================================
+        function xmlText(value) {
+            return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        }
+
         function exportGPX() {
-            if (waypoints.length < 2 && freehandLayer.getLayers().length === 0) {
-                alert('Add at least 2 waypoints or draw a route first!');
+            if (!currentRoute && freehandLayer.getLayers().length === 0) {
+                alert('Wait for a valid route or draw a path first.');
                 return;
             }
             
@@ -1932,12 +1954,12 @@
             // Add waypoints
             waypoints.forEach((wp, index) => {
                 gpx += `  <wpt lat="${wp.lat}" lon="${wp.lng}">
-    <name>${wp.name}</name>
+    <name>${xmlText(wp.name)}</name>
   </wpt>
 `;
             });
             
-            // Add route from OSRM if available
+            // Add route from Google if available
             if (currentRoute && currentRoute.coordinates) {
                 gpx += `  <trk>
     <name>Bike Route</name>
@@ -1990,6 +2012,9 @@
             if (!confirm('Clear all waypoints and drawings?')) return;
             
             waypoints = [];
+            if (freehandMode) toggleFreehandMode();
+            showLoading(false);
+            document.getElementById('trail-suggestion')?.remove();
             currentRoute = null;
             
             if (routingControl) {
@@ -2304,13 +2329,7 @@
         // ============================================
         // MOBILE NAV
         // ============================================
-        const navToggle = document.querySelector('.nav-toggle');
-        const navLinks = document.querySelector('.nav-links');
         
-        navToggle.addEventListener('click', () => {
-            navLinks.classList.toggle('active');
-            navToggle.classList.toggle('active');
-        });
         
         // ============================================
         // INIT
@@ -2318,6 +2337,7 @@
         updateInstructions();
         console.log('🚴 New England E-Bike Route Planner loaded!');
     </script>
+<script src="/navigation.js"></script>
 <script src="analytics.js"></script>
 </body>
 </html>

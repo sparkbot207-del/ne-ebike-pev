@@ -17,7 +17,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <style>
+    <link rel="stylesheet" href="/style.css">
+<style>
         :root {
             --primary: #10b981;
             --primary-dark: #059669;
@@ -361,7 +362,25 @@
         }
     </style>
 </head>
-<body>
+<body style="padding-top:80px"><nav class="nav scrolled">
+        <div class="nav-container">
+            <a href="/" class="nav-logo">⚡ New England E-Bike and PEV</a>
+            <div class="nav-links" id="primary-links">
+                <a href="/laws">Laws</a>
+                <a href="/routes">Routes</a>
+                <a href="/planner">Planner</a>
+                <a href="/shops">Shops</a>
+                <a href="/guides">Guides</a>
+                <a href="/calculator">Calculator</a>
+                <a href="https://www.facebook.com/groups/573295111141320/" target="_blank" class="nav-cta">Join Facebook</a>
+            </div>
+            <button class="nav-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="primary-links">
+                <span></span>
+                <span></span>
+                <span></span>
+            </button>
+        </div>
+    </nav>
     <article class="article-container">
         <!-- Breadcrumb -->
         <nav class="breadcrumb">
@@ -869,8 +888,9 @@
                 <a href="/routes">Explore Routes</a>
             </p>
             <p style="margin-top: 2rem;">&copy; 2026 NewEnglandEBike.org — The New England Electric Bike Resource</p>
-        </footer>
+        <p style="text-align:center"><a href="/privacy" style="color:inherit;text-decoration:underline">Privacy</a></p></footer>
     </article>
+<script src="/navigation.js"></script>
 <script src="analytics.js"></script>
 </body>
 </html>

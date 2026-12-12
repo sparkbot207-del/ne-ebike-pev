@@ -1,7 +1,8 @@
-(function(){
-var E='https://moltbot.tail8fde55.ts.net/analytics/api/t';
-var s=sessionStorage.getItem('_sid')||(sessionStorage._sid='s'+Date.now(),sessionStorage._sid);
-function t(type,el){new Image().src=E+'?s='+s+'&t='+type+'&p='+encodeURIComponent(location.pathname)+(el?'&e='+encodeURIComponent(el):'')+'&_='+Date.now();}
-t('pageview');
-document.addEventListener('click',function(e){var a=e.target.closest('a,button');if(a)t('click',a.innerText?.slice(0,30)||a.tagName);});
+// Count page views only. Do not send click text, search terms or session IDs.
+(() => {
+    if (navigator.globalPrivacyControl || navigator.doNotTrack === '1') return;
+    const pixel = new Image();
+    pixel.referrerPolicy = 'no-referrer';
+    pixel.src = 'https://moltbot.tail8fde55.ts.net/analytics/api/t?t=pageview&p=' +
+        encodeURIComponent(location.pathname) + '&_=' + Date.now();
 })();
