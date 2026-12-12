@@ -822,7 +822,40 @@
         .gpx-actions button {border:1px solid #405e7a;border-radius:8px;background:#203650;color:white;padding:.65rem .1rem;font-weight:600}
         .gpx-actions button:hover,#gpx-save {background:#135bb6}
         .gpx-over .map-container {outline:4px dashed #38bdf8;outline-offset:-5px}
-        </style>
+        
+        .planner-main {min-height:0}
+        .map-container {display:flex;flex-direction:column;min-width:0}
+        .map-container #planner-map {flex:1;min-height:0}
+        #track-editor {background:#0f1d33;padding:10px 12px;color:#eff6ff;border-bottom:1px solid #395576}
+        #track-editor[hidden]{display:none}
+        .ed-row,#ed-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+        .ed-row+.ed-row {margin-top:7px}
+        #track-editor button {border:1px solid #45617f;background:#203552;color:#f1f5f9;font-family:inherit;font-weight:600;font-size:13px;cursor:pointer;border-radius:7px;padding:7px 11px;min-height:34px}
+        #track-editor button:hover {border-color:#7dd3fc}
+        #track-editor button[aria-pressed=true],#track-editor button.apply {background:#1663cb;border-color:#56a8ff;color:white}
+        #track-editor button:disabled {opacity:.42;cursor:default}
+        #track-editor #ed-done {margin-left:auto;background:#5eead4;color:#082f36;border-color:transparent}
+        #ed-tip {font-size:13px;line-height:1.4;color:#c7dbf2;padding-top:7px}
+        #ed-distance {margin-left:auto;color:#5eead4;font-size:14px}
+        .ed-knob {background:transparent;border:0;display:grid;place-items:center;cursor:grab}
+        .ed-knob:after {content:'';display:block;width:12px;height:12px;border-radius:50%;background:white;border:3px solid #1757bb;box-shadow:0 1px 5px #0006}
+        .ed-knob.chosen:after {background:#ffc347;border-color:#78350f;width:16px;height:16px}
+        .ed-knob.mid:after {width:9px;height:9px;background:#9eeaff;border:2px solid #075985}
+        .ed-knob.start:after {border-color:#047857}
+        .ed-knob.end:after {border-color:#be3547}
+        .ed-knob.chosen {z-index:9999!important}
+        .ed-drag {cursor:grabbing!important}
+        @media(min-width:769px){.planner-container{height:100dvh;min-height:540px}.planner-main .map-container{min-height:0}}
+        @media(max-width:768px){
+            .planner-main .map-container{flex:none;height:56dvh;min-height:320px;margin:0}
+            .planner-main .map-container.editing{height:84dvh;min-height:420px;scroll-margin-top:60px}
+            #track-editor{padding:7px}
+            #track-editor button{font-size:12px;padding:6px 8px}
+            .ed-row,#ed-tools{gap:4px}
+            #ed-tip{font-size:12px}
+        }
+
+</style>
 </head>
 <body>
     <!-- Navigation -->
@@ -1024,6 +1057,18 @@
             
             <!-- Map -->
             <div class="map-container">
+                <section id="track-editor" aria-label="Track editor" hidden>
+  <div class="ed-row" id="ed-modes">
+    <button data-mode="shape">Reshape</button><button data-mode="bike">Bike detour</button><button data-mode="section">Section</button><button data-mode="extend">Extend</button><button data-mode="stop">Add stop</button>
+    <button id="ed-done">Done</button>
+  </div>
+  <div class="ed-row">
+    <button id="ed-undo" title="Undo (Ctrl+Z)">Undo</button><button id="ed-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    <button id="ed-fit">Fit ride</button><button id="ed-source" aria-pressed="false">Original</button>
+    <span id="ed-tools"></span><strong id="ed-distance"></strong>
+  </div>
+  <div id="ed-tip" role="status"></div>
+</section>
                 <div id="planner-map"></div>
                 <div class="mode-indicator" id="mode-indicator" role="status">Draw a path. Select the last point again to finish. Distance and range cover routed segments only.</div>
                 <div class="map-instructions" id="map-instructions">
@@ -1853,7 +1898,8 @@
         function addWaypoint(lat, lng, name = null) {
             if (imported) {
                 if (!imported.edit && !confirm('Add a stop to an editable copy? The track will remain unchanged.')) return;
-                imported.edit=true;
+                if(preview)return;
+                record();deselect();mode='shape';imported.edit=true;
                 imported.stops.push({lat,lng,name:name || 'Stop '+(imported.stops.length+1),ele:null});
                 renderGPX(false);
                 return;
@@ -1905,7 +1951,8 @@
         let lastClickTime = 0;
         
         map.on('click', function(e) {
-            if (freehandMode || (imported && !imported.edit)) return;
+            if (freehandMode) return;
+            if (imported) { if (editing()) onBlank(e.latlng); return; }
             
             // Debounce: ignore clicks within 300ms of each other
             const now = Date.now();
@@ -1990,7 +2037,7 @@
         }
 
         function exportReady() {
-            if (imported) return !!currentRoute;
+            if (imported) return !!currentRoute&&!preview&&!draft.length;
             return !freehandMode && (waypoints.length >= 2 ? !!currentRoute :
                 waypoints.length === 0 && freehandLayer.getLayers().length > 0);
         }
@@ -2410,7 +2457,320 @@
             return {segments, stops, name:name.slice(0,80), useTracks};
         }
 
+                // Track edits use immutable point records. Each undo entry shares unchanged points.
+        const edBar=uiGPX('track-editor'), edTools=uiGPX('ed-tools'), edTip=uiGPX('ed-tip');
+        const viewport=map.getContainer(), handles=L.layerGroup().addTo(map);
+        let mode='shape', picked=null, second=null, before=[], after=[], preview=null, showSource=false;
+        let lines=[], drag=null, serial=0, suppressUntil=0, message='', extendStart=false;
+        const editing=()=>!!imported?.edit;
+        function snapshot(){
+            return {segments:imported.segments.map(a=>a.slice()),stops:imported.stops.slice(),
+                reversed:imported.reversed,name:imported.name,title:uiGPX('ride-name').value};
+        }
+        function record(){
+            before.push(snapshot());
+            if(before.length>Math.min(60,Math.max(4,Math.floor(1200000/currentRoute.coordinates.length)))) before.shift();
+            after=[];
+        }
+        function deselect(){
+            picked=second=preview=null; draft=[]; serial++; message='';
+        }
+        function historyStep(from,to){
+            if(!from.length||drag) return;
+            to.push(snapshot());
+            const state=from.pop();
+            uiGPX('ride-name').value=state.title;
+            Object.assign(imported,state);
+            deselect();renderGPX(false);
+        }
+        function resetEditor(){
+            mode='shape';before=[];after=[];showSource=extendStart=false;deselect();
+            handles.clearLayers();lines=[];editorLayout(false);
+        }
+        function editorLayout(open){
+            if(edBar.hidden===!open)return;
+            edBar.hidden=!open;
+            viewport.parentElement.classList.toggle('editing',open);
+            map.invalidateSize({pan:false});
+            if(open&&matchMedia('(max-width:768px)').matches)viewport.parentElement.scrollIntoView({block:'start'});
+        }
+        function tool(text,fn,primary=false){
+            const b=document.createElement('button');b.textContent=text;
+            b.onclick=fn;if(primary)b.className='apply';edTools.append(b);
+        }
+        function refreshTools(){
+            const locked=!!preview||draft.length>0;
+            for(const id of ['gpx-save','btn-export','gpx-reverse','gpx-edit','ed-done'])uiGPX(id).disabled=locked;
+            if(!editing())return;
+            edTools.replaceChildren();
+            edBar.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.mode)));
+            uiGPX('ed-source').setAttribute('aria-pressed',String(showSource));
+            uiGPX('ed-undo').disabled=!before.length||locked;
+            uiGPX('ed-redo').disabled=!after.length||locked;
+            uiGPX('ed-distance').textContent=(currentRoute.summary.totalDistance/1609.344).toFixed(2)+' mi';
+            let tip={
+                shape:'Drag the blue line or a white point. Click the line to insert a point. Click a point to delete or trim.',
+                bike:'Drag the line through a new street. Nearby endpoints and the drop point go to Google for a cycling preview.',
+                section:'Choose two points on one segment. Then redraw between them, trim or split.',
+                extend:'Click the map to extend the selected end with straight segments.',
+                stop:'Click once to place a stop without changing the line. Drag a pin to move it or click it to rename or remove.'
+            }[mode];
+            if(preview){
+                if(preview.path)tool('Apply detour',applyPreview,true);
+                tool('Cancel',cancelPreview);
+                tip=preview.path?'Orange is the proposed path. Blue is the current track.':'Calculating bicycle directions…';
+            }else if(mode==='extend'){
+                tool(extendStart?'Extending start':'Extending end',()=>{extendStart=!extendStart;refreshTools();focusEnd()});
+                tool('Show end',focusEnd);
+            }else if(mode==='section'&&second){
+                tool('Join directly',()=>replaceSection([]));
+                tool('Keep only section',()=>keepSection());
+                tool('Bike route',()=>requestBike(picked.k,picked.i,second.i,null),true);
+                tool('Cancel',()=>{deselect();renderGPX(false)});
+                tip='Click the map to draw a replacement in orange, or choose Bike route to send the endpoints to Google.';
+                if(draft.length)tool('Apply drawing',()=>replaceSection(draft),true);
+            }else if(picked&&mode!=='stop'){
+                const {k,i}=picked, seg=imported.segments[k];
+                tip='Segment '+(k+1)+' · Point '+(i+1)+' of '+seg.length+(mode==='section'?' · Choose the second point.':'');
+                if(mode==='shape'){
+                    if(seg.length>2)tool('Delete point',()=>change(k,seg.filter((_,j)=>j!==i)));
+                    if(i>0&&i<seg.length-1){
+                        tool('Trim before',()=>change(k,seg.slice(i)));
+                        tool('Trim after',()=>change(k,seg.slice(0,i+1)));
+                        tool('Split',()=>change(k,seg.slice(0,i+1),seg.slice(i)));
+                    }
+                    if(imported.segments.length>1)tool('Delete segment',()=>change(k));
+                }
+                tool('Deselect',()=>{deselect();renderGPX(false)});
+            }
+            edTip.textContent=message||tip;
+        }
+        let draft=[];
+        function valid(seg){return seg.length>=2&&seg.some(p=>p.lat!==seg[0].lat||p.lng!==seg[0].lng)}
+        function change(k,...parts){
+            if(parts.some(p=>!valid(p))){edTip.textContent='A segment needs two distinct points.';return}
+            record();imported.segments.splice(k,1,...parts);deselect();renderGPX(false);
+        }
+        function replaceSection(points){
+            const {k,i}=picked,s=imported.segments[k];
+            change(k,[...s.slice(0,i+1),...points,...s.slice(second.i)]);
+        }
+        function keepSection(){change(picked.k,imported.segments[picked.k].slice(picked.i,second.i+1))}
+        function cancelPreview(){deselect();renderGPX(false)}
+        function applyPreview(){
+            const {k,a,b,path}=preview,s=imported.segments[k];
+            change(k,[...s.slice(0,a+1),...path.slice(1,-1),...s.slice(b)]);
+        }
+        async function requestBike(k,a,b,via){
+            if(!window.google?.maps?.DirectionsService){edTip.textContent='Bike directions unavailable. Use Reshape instead.';return}
+            const s=imported.segments[k], token=++serial;
+            const pos=p=>({lat:p.lat,lng:p.lng});
+            preview={k,a,b};message='';refreshTools();
+            try{
+                const req={origin:pos(s[a]),destination:pos(s[b]),travelMode:google.maps.TravelMode.BICYCLING};
+                if(via)req.waypoints=[{location:pos(via),stopover:true}];
+                const result=await new google.maps.DirectionsService().route(req);
+                if(token!==serial)return;
+                const path=[s[a]];
+                for(const leg of result.routes[0].legs)for(const step of leg.steps)for(const p of step.path){
+                    const pt={lat:p.lat(),lng:p.lng(),ele:null};
+                    if(L.latLng(path.at(-1)).distanceTo(pt)>0.25)path.push(pt);
+                }
+                if(path.length<2)throw Error();
+                if(L.latLng(path.at(-1)).distanceTo(s[b])<0.25)path.pop();
+                path.push(s[b]);preview.path=path;
+                renderGPX(false);
+                map.fitBounds(L.latLngBounds(path),{padding:[35,35],maxZoom:18});
+            }catch{
+                if(token!==serial)return;
+                preview=null;message='No bike detour found. The original line is unchanged. Try different points.';renderGPX(false);
+            }
+        }
+        function focusEnd(){
+            const parts=imported.segments;
+            map.panTo(extendStart?parts[0][0]:parts.at(-1).at(-1));
+        }
+        function onBlank(p){
+            if(preview||drag||performance.now()<suppressUntil)return;
+            const q=p.wrap(),pt={lat:q.lat,lng:q.lng,ele:null};
+            if(Math.abs(q.lat)>90)return;
+            if(mode==='extend'){
+                const k=extendStart?0:imported.segments.length-1,seg=imported.segments[k];
+                if(q.distanceTo(extendStart?seg[0]:seg.at(-1))>0.2)change(k,extendStart?[pt,...seg]:[...seg,pt]);
+            }else if(mode==='stop'){
+                record();imported.stops.push({...pt,name:'Stop '+(imported.stops.length+1)});
+                mode='shape';deselect();renderGPX(false);
+            }else if(mode==='section'&&second){draft.push(pt);renderGPX(false)}
+            else if(mode==='shape'&&picked){deselect();renderGPX(false)}
+        }
+        function choosePoint(k,i){
+            if(mode==='section'&&picked&&picked.k===k&&picked.i!==i&&!second){
+                second={k,i};if(i<picked.i)[picked,second]=[second,picked];
+            }else{deselect();picked={k,i}}
+            renderGPX(false);
+        }
+        function decorate(){
+            handles.clearLayers();
+            if(!editing()||preview||!['shape','section','bike'].includes(mode))return;
+            const box=map.getBounds().pad(.03), taken=new Set();
+            let count=0;
+            const spacing=matchMedia('(pointer:coarse)').matches?34:23;
+            function knob(k,i,style){
+                const p=imported.segments[k][i];
+                const icon=L.divIcon({className:'ed-knob '+style,iconSize:[24,24]});
+                const marker=L.marker(p,{icon,interactive:false,keyboard:false,zIndexOffset:1100}).addTo(handles);
+                count++;
+            }
+            for(const [k,seg] of imported.segments.entries()){
+                for(let i=0;i<seg.length;i++){
+                    if(!box.contains(seg[i]))continue;
+                    const p=map.latLngToContainerPoint(seg[i]);
+                    const key=Math.floor(p.x/spacing)+','+Math.floor(p.y/spacing);
+                    const selected=[picked,second].some(x=>x&&x.k===k&&x.i===i);
+                    if(!selected&&(taken.has(key)||count>=450))continue;
+                    taken.add(key);
+                    knob(k,i,selected?'chosen':i===0?'start':i===seg.length-1?'end':'');
+                }
+            }
+        }
+        map.on('moveend zoomend',decorate);
+        function nearest(p,tolerance){
+            const box=L.latLngBounds(map.containerPointToLatLng(p.subtract([tolerance,tolerance])),map.containerPointToLatLng(p.add([tolerance,tolerance])));
+            let vertex=null,edge=null;
+            for(const [k,seg] of imported.segments.entries()){
+                for(let i=0;i<seg.length;i++){
+                    const q=seg[i],r=seg[i-1];
+                    if(box.contains(q)){
+                        const d=p.distanceTo(map.latLngToContainerPoint(q));
+                        if(d<=tolerance&&(!vertex||d<vertex.d))vertex={k,i,d};
+                    }
+                    if(!i||Math.max(q.lat,r.lat)<box.getSouth()||Math.min(q.lat,r.lat)>box.getNorth()||
+                        Math.max(q.lng,r.lng)<box.getWest()||Math.min(q.lng,r.lng)>box.getEast())continue;
+                    const foot=L.LineUtil.closestPointOnSegment(p,map.latLngToContainerPoint(r),map.latLngToContainerPoint(q));
+                    const d=p.distanceTo(foot);
+                    if(d<tolerance&&(!edge||d<edge.d))edge={k,i,d,insert:true,foot};
+                }
+            }
+            return vertex||edge;
+        }
+        function position(e){return map.mouseEventToContainerPoint(e)}
+        function draggedPoint(e){
+            const q=map.containerPointToLatLng(position(e)).wrap();
+            return {lat:Math.max(-90,Math.min(90,q.lat)),lng:q.lng,ele:null};
+        }
+        function block(e){e.preventDefault();e.stopImmediatePropagation()}
+        viewport.addEventListener('pointerdown',e=>{
+            if(!editing()||preview||!e.isPrimary||e.button!==0||!['shape','section','bike'].includes(mode)||
+                e.target.closest('.leaflet-control,.leaflet-popup,.leaflet-marker-icon:not(.ed-knob)'))return;
+            const start=position(e),hit=nearest(start,e.pointerType==='mouse'?11:18);
+            if(!hit)return;
+            block(e);
+            viewport.setPointerCapture(e.pointerId);
+            drag={...hit,start,id:e.pointerId,moved:false};
+            viewport.classList.add('ed-drag');
+        },true);
+        for(const type of ['mousedown','touchstart'])viewport.addEventListener(type,e=>{if(drag)block(e)},{capture:true,passive:false});
+        viewport.addEventListener('click',e=>{if(performance.now()<suppressUntil)block(e)},true);
+        viewport.addEventListener('pointermove',e=>{
+            if(!drag||drag.id!==e.pointerId)return;
+            block(e);
+            if(mode==='section'||(!drag.moved&&drag.start.distanceTo(position(e))<4))return;
+            const {k,i,insert}=drag,s=imported.segments[k];
+            if(!drag.moved){
+                drag.moved=true;handles.clearLayers();
+                drag.temp=s.slice();
+                if(insert)drag.temp.splice(i,0,s[i]);
+                drag.pin=L.circleMarker(s[i],{radius:8,fillOpacity:1,color:'white',fillColor:'#f59e0b',interactive:false}).addTo(handles);
+            }
+            const q=draggedPoint(e);
+            drag.temp[i]=q;drag.pin.setLatLng(q);lines[k].setLatLngs(drag.temp);
+            const dist=(a,b)=>a&&b?L.latLng(a).distanceTo(b):0;
+            const left=s[i-1], right=s[insert?i:i+1];
+            const old=insert?dist(left,right):dist(left,s[i])+dist(s[i],right);
+            uiGPX('ed-distance').textContent=((currentRoute.summary.totalDistance-old+dist(left,q)+dist(q,right))/1609.344).toFixed(2)+' mi';
+        },true);
+        function endDrag(e){
+            if(!drag||drag.id!==e.pointerId)return;
+            block(e);
+            const {k,i,insert,moved,foot}=drag,s=imported.segments[k];
+            drag=null;suppressUntil=performance.now()+300;
+            viewport.classList.remove('ed-drag');
+            if(viewport.hasPointerCapture(e.pointerId))viewport.releasePointerCapture(e.pointerId);
+            if(e.type!=='pointerup'){renderGPX(false);return}
+            if(mode==='section'){choosePoint(k,insert&&map.latLngToContainerPoint(s[i-1]).distanceTo(foot)<map.latLngToContainerPoint(s[i]).distanceTo(foot)?i-1:i);return}
+            if(mode==='bike'){
+                renderGPX(false);
+                if(!moved){edTip.textContent='Drag the blue line to a street you want to ride through.';return}
+                let a=Math.max(i-1,0), b=Math.min(insert?i:i+1,s.length-1);
+                const anchor=L.latLng(s[i]);
+                while(a>0&&anchor.distanceTo(s[a])<220)a--;
+                while(b<s.length-1&&anchor.distanceTo(s[b])<220)b++;
+                requestBike(k,a,b,draggedPoint(e));return;
+            }
+            if(!moved&&!insert){choosePoint(k,i);return}
+            const q=moved?draggedPoint(e):map.containerPointToLatLng(foot);
+            const next=s.slice();
+            next.splice(i,insert?0:1,{...(insert?{}:s[i]),lat:q.lat,lng:q.lng,ele:null});
+            if(!valid(next)){renderGPX(false);return}
+            record();imported.segments[k]=next;deselect();picked={k,i};renderGPX(false);
+        }
+        for(const type of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(type,endDrag,true);
+
+        function editStop(i){
+            const stop=imported.stops[i];
+            const form=document.createElement('form'),input=document.createElement('input');
+            input.value=stop.name||'';input.maxLength=120;input.placeholder='Stop name';input.setAttribute('aria-label','Stop name');
+            input.style.cssText='width:100%;padding:8px;color:#111;background:white;margin-bottom:8px';
+            const save=document.createElement('button'),del=document.createElement('button');
+            save.textContent='Save name';del.textContent='Remove stop';del.type='button';
+            for(const b of [save,del])b.style.cssText='padding:7px;margin-right:4px;border-radius:6px;cursor:pointer';
+            form.append(input,save,del);
+            form.onsubmit=e=>{e.preventDefault();record();imported.stops[i]={...stop,name:input.value.trim()||'Stop '+(i+1)};map.closePopup();renderGPX(false)};
+            del.onclick=()=>{record();imported.stops.splice(i,1);map.closePopup();renderGPX(false)};
+            L.popup().setLatLng(stop).setContent(form).openOn(map);
+        }
+        function drawEditor(paths){
+            const g=imported;
+            editorLayout(g.edit);
+            if(g.edit&&showSource)L.polyline(g.original.segments,{renderer:gpsRenderer,interactive:false,color:'#475569',weight:9,dashArray:'7 7'}).addTo(gpxDrawing);
+            lines=paths.map(path=>L.polyline(path,{renderer:gpsRenderer,weight:6,color:'#1264dd',opacity:.95,smoothFactor:0,interactive:false}).addTo(gpxDrawing));
+            if(second){
+                const section=paths[picked.k].slice(picked.i,second.i+1);
+                L.polyline(section,{renderer:gpsRenderer,color:'#be185d',weight:6,interactive:false}).addTo(gpxDrawing);
+                if(draft.length)L.polyline([section[0],...draft,section.at(-1)],{renderer:gpsRenderer,color:'#ea580c',weight:5,interactive:false}).addTo(gpxDrawing);
+            }
+            if(preview?.path){
+                L.polyline(preview.path,{renderer:gpsRenderer,color:'#ea580c',weight:6,interactive:false}).addTo(gpxDrawing);
+                const length=arr=>arr.reduce((m,p,i)=>i?m+L.latLng(p).distanceTo(arr[i-1]):m,0);
+                const delta=length(preview.path)-length(g.segments[preview.k].slice(preview.a,preview.b+1));
+                message='Orange detour · '+(delta>=0?'+':'')+(delta/1609.344).toFixed(2)+' mi. Apply to replace only this section.';
+            }
+            decorate();refreshTools();
+        }
+        edBar.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
+            if(drag)return;
+            mode=b.dataset.mode;deselect();renderGPX(false);
+            if(mode==='extend')focusEnd();
+        });
+        uiGPX('ed-undo').onclick=()=>historyStep(before,after);
+        uiGPX('ed-redo').onclick=()=>historyStep(after,before);
+        uiGPX('ed-fit').onclick=()=>map.fitBounds(L.latLngBounds(currentRoute.coordinates),{padding:[30,30],maxZoom:18});
+        uiGPX('ed-source').onclick=()=>{showSource=!showSource;renderGPX(false)};
+        uiGPX('ed-done').onclick=()=>uiGPX('gpx-edit').click();
+        document.addEventListener('keydown',e=>{
+            if(!editing()||drag||e.target.closest('input,textarea,select,[contenteditable]'))return;
+            if(e.key==='Escape'){mode='shape';cancelPreview();map.closePopup();return}
+            if(preview)return;
+            const key=e.key.toLowerCase();
+            if((e.ctrlKey||e.metaKey)&&['z','y'].includes(key)){
+                e.preventDefault();uiGPX(key==='y'||e.shiftKey?'ed-redo':'ed-undo').click();
+            }else if((e.key==='Delete'||e.key==='Backspace')&&picked&&mode==='shape'){
+                e.preventDefault();const {k,i}=picked,s=imported.segments[k];if(s.length>2)change(k,s.filter((_,j)=>j!==i));
+            }
+        });
+
         function resetGPX() {
+            resetEditor();
             imported = null;
             gpxDrawing.clearLayers();
             uiGPX('gpx-ride').hidden = true;
@@ -2448,33 +2808,13 @@
             uiGPX('gpx-ride').hidden=false;
             uiGPX('gpx-open').textContent='Import another GPX';
             uiGPX('gpx-title').textContent=g.name;
-            uiGPX('gpx-stats').textContent=[(meters/1609.344).toFixed(1)+' mi',index.toLocaleString()+' points',segments.length+' segment'+(segments.length===1?'':'s'),stops.length+' stops'].join(' · ');
-            uiGPX('gpx-msg').textContent=(g.edit ? 'Editing a copy. Tap the blue line and drag the handle to reshape it. Tap elsewhere to add a stop. Gray shows the source.' : 'No automatic rerouting. Select Edit copy to make changes.')+
+            uiGPX('gpx-stats').textContent=[(meters/1609.344).toFixed(1)+' mi',index.toLocaleString()+' points',segments.length+' segment'+(segments.length===1?'':'s'),stops.length+(stops.length===1?' stop':' stops')].join(' · ');
+            uiGPX('gpx-msg').textContent=(g.edit ? 'Drag the blue line to reshape your copy. Use Add stop for separate pins.' : 'No automatic rerouting. Select Edit copy to make changes.')+
                 (g.useTracks?'':' Route points are joined by straight lines.')+' Time estimated at 15 mph.'+(elevation?'':' Elevation unavailable.');
             uiGPX('gpx-edit').textContent=g.edit?'Finish editing':'Edit copy';
             uiGPX('btn-draw-mode').disabled=true;
             uiGPX('btn-round-trip').disabled=true;
-            if (g.edit) L.polyline(g.original.segments,{renderer:gpsRenderer,interactive:false,color:'#64748b',weight:8,dashArray:'6 6'}).addTo(gpxDrawing);
-            let handle;
-            paths.forEach((seg,k)=>{
-                const line=L.polyline(seg,{renderer:gpsRenderer,weight:6,color:'#1264dd',opacity:0.95,smoothFactor:0, bubblingMouseEvents:false}).addTo(gpxDrawing);
-                line.on('click',e=>{
-                    if(!g.edit) return;
-                    if(handle) gpxDrawing.removeLayer(handle);
-                    let i=0;
-                    for(let j=1;j<seg.length;j++) if(seg[j].distanceTo(e.latlng)<seg[i].distanceTo(e.latlng)) i=j;
-                    handle=L.marker(seg[i],{draggable:true,title:'Drag to move track point',zIndexOffset:1500}).addTo(gpxDrawing);
-                    handle.on('dragend',()=>{
-                        const p=handle.getLatLng().wrap();
-                        if(Math.abs(p.lat)>90) return renderGPX(false);
-                        const old=segments[k][i];
-                        const moved={...old,lat:p.lat,lng:p.lng,ele:null};
-                        segments[k][i]=moved;
-                        if (!segments.some(s=>s.some(q=>q.lat!==s[0].lat||q.lng!==s[0].lng))) segments[k][i]=old;
-                        renderGPX(false);
-                    });
-                });
-            });
+            drawEditor(paths);
             const coords=currentRoute.coordinates;
             for(const [p,label,color] of [[coords[0],'Start','#087957'],[coords.at(-1),'Finish','#be3547']])
                 L.circleMarker(p,{radius:7,fillColor:color,fillOpacity:1,color:'#fff',weight:2,interactive:!g.edit}).bindTooltip(label).addTo(gpxDrawing);
@@ -2483,12 +2823,15 @@
                 const title=p.name || 'Stop '+(i+1);
                 const label=document.createElement('span');
                 label.textContent=title;
-                const marker=L.marker([p.lat,p.lng],{title,draggable:g.edit}).bindPopup(label);
-                marker.on('dragend',()=>{const q=marker.getLatLng().wrap();if(Math.abs(q.lat)<=90) stops[i]={...p,lat:q.lat,lng:q.lng,ele:null};renderGPX(false)});
+                const marker=L.marker([p.lat,p.lng],{title,draggable:g.edit&&!preview});
+                if(g.edit)marker.on('click',()=>{if(!preview)editStop(i)});
+                else marker.bindPopup(label);
+                marker.on('dragend',()=>{const q=marker.getLatLng().wrap();if(Math.abs(q.lat)<=90) record();if(Math.abs(q.lat)<=90) stops[i]={...p,lat:q.lat,lng:q.lng,ele:null};renderGPX(false)});
                 pins.addLayer(marker);
             });
             if(stops.length) gpxDrawing.addLayer(pins);
             updateRouteInfo();
+            refreshTools();
             const list=uiGPX('waypoints-list');
             stops.slice(0,100).forEach((p,i)=>{
                 const row=document.createElement('div');
@@ -2496,13 +2839,13 @@
                 const label=document.createElement('button');
                 label.className='quick-btn';
                 label.textContent=p.name || 'Stop '+(i+1);
-                label.onclick=()=>map.setView([p.lat,p.lng],17);
+                label.onclick=()=>{map.setView([p.lat,p.lng],17);if(g.edit&&!preview)editStop(i)};
                 row.append(label);
                 if(g.edit) {
                     const remove=document.createElement('button');
                     remove.className='waypoint-remove';
                     remove.textContent='Remove';
-                    remove.onclick=()=>{stops.splice(i,1);renderGPX(false)};
+                    remove.onclick=()=>{if(preview)return;record();stops.splice(i,1);renderGPX(false)};
                     row.append(remove);
                 }
                 list.append(row);
@@ -2540,8 +2883,13 @@
             dropArea.classList.toggle('gpx-over',event==='dragover');
             if(event==='drop') openRide(e.dataTransfer.files[0]);
         });
-        uiGPX('gpx-edit').onclick=()=>{imported.edit=!imported.edit;renderGPX(false)};
+        uiGPX('gpx-edit').onclick=()=>{
+            deselect();mode='shape';map.closePopup();
+            imported.edit=!imported.edit;renderGPX(false);
+            if(imported.edit)uiGPX('ed-fit').click();
+        };
         uiGPX('gpx-reverse').onclick=()=>{
+            record();deselect();map.closePopup();
             imported.segments.reverse().forEach(seg=>seg.reverse());
             imported.stops.reverse();
             imported.reversed=!imported.reversed;
@@ -2551,7 +2899,7 @@
         };
         uiGPX('gpx-reset').onclick=()=>{
             if(!confirm('Restore the original track and discard edits?')) return;
-            Object.assign(imported,structuredClone(imported.original),{edit:false,reversed:false});
+            record();deselect();map.closePopup();Object.assign(imported,structuredClone(imported.original),{edit:false,reversed:false});
             uiGPX('ride-name').value=imported.name;
             renderGPX();
         };
