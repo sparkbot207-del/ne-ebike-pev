@@ -2746,9 +2746,9 @@
             refreshDirections();
             handles.clearLayers();
             if(!editing()||preview||!['shape','section','bike'].includes(mode))return;
-            const box=map.getBounds().pad(.03), taken=new Set();
+            const box=map.getBounds().pad(.03), taken=[];
             let count=0;
-            const spacing=matchMedia('(pointer:coarse)').matches?34:23;
+            const spacing=matchMedia('(pointer:coarse)').matches?56:46;
             function knob(k,i,style){
                 const p=imported.segments[k][i];
                 const icon=L.divIcon({className:'ed-knob '+style,iconSize:[24,24]});
@@ -2759,10 +2759,10 @@
                 for(let i=0;i<seg.length;i++){
                     if(!box.contains(seg[i]))continue;
                     const p=map.latLngToContainerPoint(seg[i]);
-                    const key=Math.floor(p.x/spacing)+','+Math.floor(p.y/spacing);
                     const selected=[picked,second].some(x=>x&&x.k===k&&x.i===i);
-                    if(!selected&&(taken.has(key)||count>=450))continue;
-                    taken.add(key);
+                    if(!selected&&i!==0&&i!==seg.length-1&&
+                       (count>=450||taken.some(q=>p.distanceTo(q)<spacing)))continue;
+                    taken.push(p);
                     knob(k,i,selected?'chosen':i===0?'start':i===seg.length-1?'end':'');
                 }
             }
