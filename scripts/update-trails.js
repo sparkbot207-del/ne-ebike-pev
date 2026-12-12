@@ -111,39 +111,6 @@ function parseTrailPage(html, url, state) {
         trail.description = descMatch[1].trim().substring(0, 300);
     }
     
-    // Extract coordinates - try multiple patterns TrailLink uses
-    // Schema.org GeoCoordinates (most reliable)
-    const schemaLatMatch = html.match(/"latitude"\s*:\s*"?(-?\d+\.\d+)"?/i);
-    const schemaLngMatch = html.match(/"longitude"\s*:\s*"?(-?\d+\.\d+)"?/i);
-    // Google Maps embed or data attributes
-    const gmapMatch = html.match(/maps\.google[^"]*[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-                      html.match(/center=(-?\d+\.\d+),(-?\d+\.\d+)/);
-    // Leaflet / JS map init
-    const leafletMatch = html.match(/setView\(\[(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
-    // Generic lat/lng data attrs
-    const dataLatMatch = html.match(/data-lat["\s=]+["']?(-?\d+\.\d+)/i);
-    const dataLngMatch = html.match(/data-l(?:ng|on)["\s=]+["']?(-?\d+\.\d+)/i);
-
-    if (schemaLatMatch && schemaLngMatch) {
-        trail.lat = parseFloat(schemaLatMatch[1]);
-        trail.lng = parseFloat(schemaLngMatch[1]);
-    } else if (gmapMatch) {
-        trail.lat = parseFloat(gmapMatch[1]);
-        trail.lng = parseFloat(gmapMatch[2]);
-    } else if (leafletMatch) {
-        trail.lat = parseFloat(leafletMatch[1]);
-        trail.lng = parseFloat(leafletMatch[2]);
-    } else if (dataLatMatch && dataLngMatch) {
-        trail.lat = parseFloat(dataLatMatch[1]);
-        trail.lng = parseFloat(dataLngMatch[1]);
-    }
-
-    // Sanity-check coordinates — must be within continental US bounds
-    if (trail.lat !== null && (trail.lat < 24 || trail.lat > 50 || trail.lng > -60 || trail.lng < -130)) {
-        trail.lat = null;
-        trail.lng = null;
-    }
-
     // Extract rating — TrailLink uses itemprop="ratingValue" and aggregate patterns
     const ratingMatch = html.match(/itemprop="ratingValue"[^>]*>([\d.]+)/) ||
                         html.match(/ratingValue["\s:]+"?([\d.]+)"?/i) ||
@@ -200,133 +167,55 @@ async function scrapeState(state) {
     return trails;
 }
 
-// Fallback: estimate coordinates from state if not found
-function estimateCoordinates(trail) {
-    if (trail.lat && trail.lng) return;
-    
-    // State center coordinates as fallback
-    const stateCenters = {
-        'CT': { lat: 41.6032, lng: -73.0877 },
-        'ME': { lat: 45.2538, lng: -69.4455 },
-        'MA': { lat: 42.4072, lng: -71.3824 },
-        'NH': { lat: 43.1939, lng: -71.5724 },
-        'RI': { lat: 41.5801, lng: -71.4774 },
-        'VT': { lat: 44.5588, lng: -72.5778 }
-    };
-    
-    const center = stateCenters[trail.state];
-    if (center) {
-        // Add small random offset so markers don't stack
-        trail.lat = center.lat + (Math.random() - 0.5) * 0.5;
-        trail.lng = center.lng + (Math.random() - 0.5) * 0.5;
+// A scraped map center is not a trail location. Only publish reviewed pins.
+function key(url) {
+    return url.split(/[?#]/)[0].replace(/\/+$/, '');
+}
+
+function mergeTrails(previous, incoming) {
+    const byUrl = new Map();
+    for (const trail of previous) {
+        if (!trail.url || !Number.isFinite(trail.lat) || !Number.isFinite(trail.lng) ||
+            trail.lat < 41 || trail.lat > 47.6 || trail.lng < -73.8 || trail.lng > -66.8 ||
+            byUrl.has(key(trail.url))) {
+            throw new Error('Review duplicate or invalid trail before updating: ' + trail.name);
+        }
+        byUrl.set(key(trail.url), trail);
     }
+    const refreshed = new Set();
+    for (const trail of incoming) {
+        const id = key(trail.url);
+        if (refreshed.has(id)) continue;
+        const pin = byUrl.get(id);
+        if (!pin) {
+            console.warn('Needs manual location review:', trail.name, trail.url);
+            continue;
+        }
+        refreshed.add(id);
+        // Keep the reviewed location and identity even when a trail spans states.
+        byUrl.set(id, { ...pin, length: trail.length, description: trail.description || pin.description,
+            rating: trail.rating ?? pin.rating });
+    }
+    if (!refreshed.size) throw new Error('No matching trails. Original data unchanged.');
+    return Array.from(byUrl.values()).sort((a,b) => a.name.localeCompare(b.name));
 }
 
 async function main() {
-    console.log('='.repeat(50));
-    console.log('Rail Trail Database Updater');
-    console.log('='.repeat(50));
-    
-    // Load existing data to preserve good coordinates
-    let existingCoords = {};
-    if (fs.existsSync(OUTPUT_FILE)) {
-        try {
-            const existing = JSON.parse(fs.readFileSync(OUTPUT_FILE, 'utf8'));
-            const existingTrails = existing.trails || [];
-            for (const t of existingTrails) {
-                if (t.url && t.lat && t.lng) {
-                    existingCoords[t.url] = { lat: t.lat, lng: t.lng };
-                }
-            }
-            console.log(`Loaded ${Object.keys(existingCoords).length} existing coordinates to preserve`);
-        } catch (e) {
-            console.log('Could not load existing data:', e.message);
-        }
-    }
-    
-    const allTrails = [];
-    
+    const data = JSON.parse(fs.readFileSync(OUTPUT_FILE, 'utf8'));
+    const incoming = [];
     for (const state of STATES) {
-        const stateTrails = await scrapeState(state);
-        
-        // Preserve existing good coordinates before falling back to state centers
-        for (const trail of stateTrails) {
-            if (!trail.lat || !trail.lng) {
-                const existing = existingCoords[trail.url];
-                if (existing) {
-                    trail.lat = existing.lat;
-                    trail.lng = existing.lng;
-                    continue; // Skip centroid fallback
-                }
-            }
-            estimateCoordinates(trail);
-        }
-        
-        allTrails.push(...stateTrails);
-        await delay(1000); // Pause between states
+        incoming.push(...await scrapeState(state));
+        await delay(1000);
     }
-    
-    // Report coordinate quality
-    const withReal = allTrails.filter(t => t.lat && t.lng).length;
-    const total = allTrails.length;
-    console.log(`\nCoordinate quality: ${withReal}/${total} trails have coordinates`);
-    
-    // Deduplicate by URL (TrailLink sometimes returns same trail from multiple pages)
-    const seen = new Map();
-    for (const trail of allTrails) {
-        const key = trail.url || trail.name;
-        if (!seen.has(key)) {
-            seen.set(key, trail);
-        }
-    }
-    const dedupedTrails = Array.from(seen.values());
-    if (dedupedTrails.length < allTrails.length) {
-        console.log(`Deduplication: ${allTrails.length} → ${dedupedTrails.length} trails`);
-    }
-    
-    // Calculate totals
-    const totalMiles = dedupedTrails.reduce((sum, t) => sum + (t.length || 0), 0);
-    
-    // Build output
-    const output = {
-        metadata: {
-            generated: new Date().toISOString().split('T')[0],
-            source: 'TrailLink.com',
-            region: 'New England',
-            states: ['CT', 'ME', 'MA', 'NH', 'RI', 'VT'],
-            total_trails: dedupedTrails.length,
-            total_miles: Math.round(totalMiles * 10) / 10,
-            note: 'Auto-updated weekly via GitHub Actions'
-        },
-        trails: dedupedTrails.sort((a, b) => a.name.localeCompare(b.name))
-    };
-    
-    // Write output
-    fs.writeFileSync(OUTPUT_FILE, JSON.stringify(output, null, 2));
-    
-    console.log('\n' + '='.repeat(50));
-    console.log(`Done! ${dedupedTrails.length} trails (${totalMiles.toFixed(1)} miles)`);
-    console.log(`Output: ${OUTPUT_FILE}`);
-    console.log('='.repeat(50));
-    
-    // Exit with error if we got very few trails or suspiciously many (something probably broke)
-    if (dedupedTrails.length < 50) {
-        console.error('\n⚠️  Warning: Very few trails found. Scraping may have failed.');
-        process.exit(1);
-    }
-    // Load existing data to check for unexpected bloat (duplication guard)
-    if (fs.existsSync(OUTPUT_FILE)) {
-        try {
-            const existing = JSON.parse(fs.readFileSync(OUTPUT_FILE, 'utf8'));
-            if (dedupedTrails.length > existing.trails.length * 1.5) {
-                console.error(`\n⚠️  Refusing to write: new count (${dedupedTrails.length}) is 50%+ more than existing (${existing.trails.length}). Possible duplication bug.`);
-                process.exit(1);
-            }
-        } catch (e) { /* first run, no existing file */ }
-    }
+    data.trails = mergeTrails(data.trails, incoming);
+    data.metadata.generated = new Date().toISOString().slice(0, 10);
+    data.metadata.total_trails = data.trails.length;
+    data.metadata.total_miles = Number(data.trails.reduce((sum,t) => sum + t.length, 0).toFixed(1));
+    fs.writeFileSync(OUTPUT_FILE + '.tmp', JSON.stringify(data, null, 2) + '\n');
+    fs.renameSync(OUTPUT_FILE + '.tmp', OUTPUT_FILE);
 }
 
 main().catch(err => {
-    console.error('Fatal error:', err);
-    process.exit(1);
+    console.error(err);
+    process.exitCode = 1;
 });
