@@ -721,8 +721,19 @@ a.resource-link:hover {
     color: var(--gray);
 }
 
-/* Mobile Responsive */
-@media (max-width: 768px) {
+/* Keep the header above Leaflet controls and its overlay viewport-sized. */
+.nav {
+    z-index: 10000;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+.nav-links a.active { color: white; font-weight: 700; }
+.nav-links a.active:not(.nav-cta)::after { width: 100%; }
+.nav :focus-visible { outline: 2px solid #7dd3fc; outline-offset: 4px; }
+html.menu-open, html.menu-open body { overflow: hidden; }
+
+/* Compact navigation */
+@media (max-width: 1024px) {
     .nav-container {
         padding: 0 15px;
     }
@@ -811,6 +822,26 @@ a.resource-link:hover {
         transform: rotate(-45deg) translate(5px, -5px);
     }
 
+    .nav .nav-logo { max-width: calc(100% - 52px); overflow: hidden; text-overflow: ellipsis; }
+    .nav .nav-links {
+        height: 100vh;
+        height: 100dvh;
+        box-sizing: border-box;
+        justify-content: flex-start;
+        padding: 64px 20px max(24px, env(safe-area-inset-bottom));
+        gap: 10px;
+        overscroll-behavior: contain;
+        background: #0f172a;
+    }
+    .nav .nav-links a { flex: none; line-height: 1.25; }
+    .nav .nav-links a:first-child { margin-top: auto; }
+    .nav .nav-links a:last-child { margin-bottom: auto; }
+    .nav .nav-links a.active { color: #7dd3fc !important; }
+    .nav .nav-toggle.active { background: #0f172a !important; border-radius: 10px !important; }
+}
+
+/* Mobile page layout */
+@media (max-width: 768px) {
     .hero-visual {
         display: none;
     }
