@@ -824,6 +824,13 @@
         .gpx-over .map-container {outline:4px dashed #38bdf8;outline-offset:-5px}
         
         .planner-main {min-height:0}
+        .battery-inputs {grid-template-columns:repeat(2,minmax(0,1fr))}
+        .battery-input-group,.battery-input-group input {min-width:0;width:100%}
+        .planner-sidebar #gpx-title,.planner-sidebar .route-stat-value {color:#f1f5f9}
+        .planner-sidebar .waypoint-item .quick-btn {min-width:0;overflow-wrap:anywhere}
+        .planner-sidebar .waypoint-remove {flex-shrink:0}
+        .map-container.editing #planner-map {touch-action:none}
+        #track-editor button:focus-visible {outline:2px solid #5eead4;outline-offset:2px}
         .map-container {display:flex;flex-direction:column;min-width:0}
         .map-container #planner-map {flex:1;min-height:0}
         #track-editor {background:#0f1d33;padding:10px 12px;color:#eff6ff;border-bottom:1px solid #395576}
@@ -850,7 +857,9 @@
             .planner-main .map-container{flex:none;height:56dvh;min-height:320px;margin:0}
             .planner-main .map-container.editing{height:84dvh;min-height:420px;scroll-margin-top:60px}
             #track-editor{padding:7px}
-            #track-editor button{font-size:12px;padding:6px 8px}
+            #track-editor button{font-size:12px;padding:6px 8px;min-height:38px}
+            #ed-modes {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+            #track-editor #ed-done{margin:0}
             .ed-row,#ed-tools{gap:4px}
             #ed-tip{font-size:12px}
         }
@@ -2037,7 +2046,7 @@
         }
 
         function exportReady() {
-            if (imported) return !!currentRoute&&!preview&&!draft.length;
+            if (imported) return !!currentRoute&&!preview&&!draft.length&&!drag;
             return !freehandMode && (waypoints.length >= 2 ? !!currentRoute :
                 waypoints.length === 0 && freehandLayer.getLayers().length > 0);
         }
@@ -2484,6 +2493,7 @@
             deselect();renderGPX(false);
         }
         function resetEditor(){
+            drag=null;viewport.classList.remove('ed-drag');
             mode='shape';before=[];after=[];showSource=extendStart=false;deselect();
             handles.clearLayers();lines=[];editorLayout(false);
         }
@@ -2528,7 +2538,10 @@
                 tool('Bike route',()=>requestBike(picked.k,picked.i,second.i,null),true);
                 tool('Cancel',()=>{deselect();renderGPX(false)});
                 tip='Click the map to draw a replacement in orange, or choose Bike route to send the endpoints to Google.';
-                if(draft.length)tool('Apply drawing',()=>replaceSection(draft),true);
+                if(draft.length){
+                    tool('Undo bend',()=>{draft.pop();renderGPX(false)});
+                    tool('Apply drawing',()=>replaceSection(draft),true);
+                }
             }else if(picked&&mode!=='stop'){
                 const {k,i}=picked, seg=imported.segments[k];
                 tip='Segment '+(k+1)+' · Point '+(i+1)+' of '+seg.length+(mode==='section'?' · Choose the second point.':'');
@@ -2697,7 +2710,7 @@
             viewport.classList.remove('ed-drag');
             if(viewport.hasPointerCapture(e.pointerId))viewport.releasePointerCapture(e.pointerId);
             if(e.type!=='pointerup'){renderGPX(false);return}
-            if(mode==='section'){choosePoint(k,insert&&map.latLngToContainerPoint(s[i-1]).distanceTo(foot)<map.latLngToContainerPoint(s[i]).distanceTo(foot)?i-1:i);return}
+            if(mode==='section'){if(second){edTip.textContent='Apply or cancel the current section first.';return}choosePoint(k,insert&&map.latLngToContainerPoint(s[i-1]).distanceTo(foot)<map.latLngToContainerPoint(s[i]).distanceTo(foot)?i-1:i);return}
             if(mode==='bike'){
                 renderGPX(false);
                 if(!moved){edTip.textContent='Drag the blue line to a street you want to ride through.';return}
@@ -2760,6 +2773,9 @@
         document.addEventListener('keydown',e=>{
             if(!editing()||drag||e.target.closest('input,textarea,select,[contenteditable]'))return;
             if(e.key==='Escape'){mode='shape';cancelPreview();map.closePopup();return}
+            if(draft.length&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){
+                e.preventDefault();draft.pop();renderGPX(false);return;
+            }
             if(preview)return;
             const key=e.key.toLowerCase();
             if((e.ctrlKey||e.metaKey)&&['z','y'].includes(key)){
@@ -2771,6 +2787,7 @@
 
         function resetGPX() {
             resetEditor();
+            for(const id of ['gpx-save','gpx-reverse','gpx-edit','ed-done'])uiGPX(id).disabled=false;
             imported = null;
             gpxDrawing.clearLayers();
             uiGPX('gpx-ride').hidden = true;
@@ -2803,6 +2820,7 @@
             const summary={totalDistance:meters,totalTime:meters/1609.344*240};
             if (elevation) Object.assign(summary,{elevationGain:gain,elevationLoss:loss});
             currentRoute={coordinates:paths.flat(),summary,breaks};
+            map.closePopup();
             gpxDrawing.clearLayers();
             uiGPX('gpx-results').replaceChildren();
             uiGPX('gpx-ride').hidden=false;
